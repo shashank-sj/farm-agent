@@ -8,8 +8,10 @@ from typing import Type
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from src.agri_qa import DATASET_ID as QA_DATASET_ID
 from src.retrieval.embedder import DEFAULT_EMBED_MODEL
 from src.retrieval.reranker import DEFAULT_RERANK_MODEL
+from src.tools.sources import Source
 
 logger = logging.getLogger("farm-tools")
 
@@ -77,17 +79,23 @@ class FarmRAGTool:
         return self.get_retriever() is not None
 
     def run(self, query: str) -> str:
+        return self.search(query)[0]
+
+    def search(self, query: str, start: int = 1) -> tuple[str, list[Source]]:
+        """Passages numbered from `start` (the agent continues the numbering across
+        tool calls, so every [n] in one answer is unique), plus what each number
+        points to."""
         retriever = self.get_retriever()
         if retriever is None:
-            return "Knowledge base not available right now. Answer only if another tool can help; otherwise say so."
+            return "Knowledge base not available right now. Answer only if another tool can help; otherwise say so.", []
         try:
             hits = retriever.retrieve(query, top_n=self.top_n)
         except Exception as e:
-            logger.error(f"RAG search error: {e}")
-            return "Knowledge base search failed for this query."
+            logger.error("RAG search error: %s", e)
+            return "Knowledge base search failed for this query.", []
         if not hits:
-            return "No relevant information found in the knowledge base for this query."
-        return format_hits(hits)
+            return "No relevant information found in the knowledge base for this query.", []
+        return format_hits(hits, start), [source_for_chunk(n, hit.chunk) for n, hit in enumerate(hits, start)]
 
     def as_tool(self) -> BaseTool:
         rag_instance = self
@@ -108,9 +116,25 @@ class FarmRAGTool:
         return _RAGTool()
 
 
-def format_hits(hits) -> str:
+def format_hits(hits, start: int = 1) -> str:
     """Numbered passages so the LLM can cite them as [1], [2]…"""
     blocks = ["From the knowledge base (cite passages by their number, e.g. [1]):"]
-    for n, hit in enumerate(hits, 1):
+    for n, hit in enumerate(hits, start):
         blocks.append(f"[{n}] (source: {hit.chunk.source})\n{hit.chunk.text.strip()}")
     return "\n\n".join(blocks)
+
+
+def source_for_chunk(n: int, chunk) -> Source:
+    """How a knowledge-base passage is shown in the answer's Sources list."""
+    meta = chunk.metadata or {}
+    if meta.get("kind") == "qa":
+        first_line = chunk.text.strip().splitlines()[0] if chunk.text.strip() else ""
+        question = first_line.removeprefix("Q:").strip()
+        if len(question) > 90:
+            question = question[:87].rstrip() + "…"
+        if chunk.source == QA_DATASET_ID:
+            return Source(n, "KisanVaani agriculture Q&A", f"https://huggingface.co/datasets/{QA_DATASET_ID}",
+                          f"“{question}”" if question else None)
+        return Source(n, f"Q&A ({chunk.source})", None, f"“{question}”" if question else None)
+    page = meta.get("page")
+    return Source(n, chunk.source, None, f"p. {page}" if page else None)

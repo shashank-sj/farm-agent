@@ -1,17 +1,14 @@
 import pytest
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
-from src.agent.graph import FINAL_ANSWER_NUDGE, FarmAgent, history_to_messages
-from src.agent.schemas import FarmResponse, render_farm_response
-
-
-class FakeStructurer:
-    def invoke(self, messages):
-        return FarmResponse(topic="Wheat yield", crop="Wheat", summary="structured answer")
+from src.agent.graph import FALLBACK_STATUS, FINAL_ANSWER_NUDGE, FarmAgent, history_to_messages
+from src.tools.sources import Source
 
 
 class FakeLLM:
-    """Returns scripted responses in order; records what it was called with."""
+    """Returns scripted responses in order; records what it was called with.
+    It doesn't stream tokens, so the agent sees each response only when it's complete."""
 
     def __init__(self, responses):
         self.responses = list(responses)
@@ -20,15 +17,19 @@ class FakeLLM:
     def bind_tools(self, tools):
         return self
 
-    def with_structured_output(self, schema):
-        return FakeStructurer()
-
-    def invoke(self, messages):
+    def invoke(self, messages, config=None):
         self.calls.append(messages)
         response = self.responses.pop(0)
         if isinstance(response, Exception):
             raise response
         return response
+
+
+class StreamingFakeLLM(GenericFakeChatModel):
+    """A real LangChain chat model that streams its reply word by word."""
+
+    def bind_tools(self, tools, **kwargs):
+        return self
 
 
 class FakeFallback:
@@ -45,30 +46,47 @@ class FakeFallback:
         return "fallback answer"
 
 
-def make_agent(tmp_path, responses, **kwargs):
-    return FarmAgent(llm=FakeLLM(responses), fallback_llm=kwargs.pop("fallback_llm", None),
+class FakeSearch:
+    """Stands in for farm_rag / farm_web_search: two numbered passages per call."""
+
+    def __init__(self, title):
+        self.title = title
+        self.starts = []
+
+    def search(self, query, start=1):
+        self.starts.append(start)
+        sources = [Source(start, self.title), Source(start + 1, self.title, detail=f"p. {start + 1}")]
+        text = "\n".join(f"[{s.n}] (source: {self.title}) passage about {query}" for s in sources)
+        return text, sources
+
+
+def make_agent(tmp_path, responses, llm=None, **kwargs):
+    return FarmAgent(llm=llm or FakeLLM(responses), fallback_llm=kwargs.pop("fallback_llm", None),
                      rag_index_path=str(tmp_path / "no-index"), yield_model_dir=str(tmp_path / "no-model"),
                      **kwargs)
 
 
+def tool_call(name, call_id="call_1", **args):
+    return {"name": name, "id": call_id, "args": args}
+
+
 def yield_call():
-    return AIMessage(content="", tool_calls=[{
-        "name": "yield_prediction", "id": "call_1",
-        "args": {"crop_type": "wheat", "farm_area_acres": 2, "season": "Rabi"},
-    }])
+    return AIMessage(content="", tool_calls=[
+        tool_call("yield_prediction", crop_type="wheat", farm_area_acres=2, season="Rabi")])
 
 
-def test_small_talk_needs_no_tool_and_no_structuring(tmp_path):
+def test_small_talk_needs_no_tool(tmp_path):
     result = make_agent(tmp_path, [AIMessage(content="Hello! Ask me about your crops.")]).run("hi")
     assert result.answer == "Hello! Ask me about your crops."
     assert result.tools_used == [] and result.steps == 1
 
 
-def test_tool_loop_runs_the_tool_and_structures_the_answer(tmp_path):
+def test_tool_loop_runs_the_tool_and_answers_in_one_llm_pass(tmp_path):
     agent = make_agent(tmp_path, [yield_call(), AIMessage(content="About 2 t/acre.")])
     result = agent.run("expected wheat yield on 2 acres in rabi?")
     assert result.tools_used == ["yield_prediction"]
-    assert result.answer == render_farm_response(FakeStructurer().invoke([]))
+    assert result.answer == "About 2 t/acre."        # no second "reformat" LLM call
+    assert len(agent.llm.calls) == 2
     tool_output = agent.llm.calls[1][-1]
     assert tool_output.type == "tool" and "rule-based" in tool_output.content
 
@@ -79,11 +97,95 @@ def test_last_step_forces_an_answer_without_tools(tmp_path):
     assert agent.llm.calls[-1][-1].content == FINAL_ANSWER_NUDGE
 
 
+def test_a_failing_tool_is_reported_to_the_model_not_raised(tmp_path):
+    bad_args = AIMessage(content="", tool_calls=[
+        tool_call("yield_prediction", crop_type="wheat", farm_area_acres="lots", season="Rabi")])
+    agent = make_agent(tmp_path, [bad_args, AIMessage(content="How many acres is your farm?")])
+    result = agent.run("wheat yield?")
+    assert agent.llm.calls[1][-1].content.startswith("Error: yield_prediction failed")
+    assert result.answer == "How many acres is your farm?"
+
+
+# ── citations ────────────────────────────────────────────────────────────────
+
+def test_citation_numbers_continue_across_tool_calls_and_cited_sources_are_listed(tmp_path):
+    first = AIMessage(content="", tool_calls=[tool_call("farm_rag", "c1", query="urea"),
+                                              tool_call("farm_web_search", "c2", query="urea price")])
+    second = AIMessage(content="", tool_calls=[tool_call("farm_rag", "c3", query="neem")])
+    answer = "Split the urea dose [1] and it costs less on eNAM [4]. Neem works too [6]. Also see [9]."
+    agent = make_agent(tmp_path, [first, second, AIMessage(content=answer)])
+    agent.rag_tool, agent.search_tool = FakeSearch("wheat_guide.txt"), FakeSearch("eNAM prices")
+
+    result = agent.run("how much urea for wheat?")
+
+    assert agent.rag_tool.starts == [1, 5] and agent.search_tool.starts == [3]   # 1-2, 3-4, 5-6
+    assert [s.n for s in result.sources] == [1, 4, 6]                           # [9] came from no tool
+    body, footer = result.answer.split("\n\n---\n")
+    assert body == answer
+    assert footer.splitlines() == [
+        "**Sources**",
+        "- [1] wheat_guide.txt",
+        "- [4] eNAM prices — p. 4",
+        "- [6] wheat_guide.txt — p. 6",
+    ]
+
+
+def test_answer_without_citations_gets_no_sources_list(tmp_path):
+    call = AIMessage(content="", tool_calls=[tool_call("farm_rag", query="aphids")])
+    agent = make_agent(tmp_path, [call, AIMessage(content="Spray neem oil.")])
+    agent.rag_tool = FakeSearch("guide.txt")
+    result = agent.run("aphids?")
+    assert result.answer == "Spray neem oil." and result.sources == []
+
+
+def test_banned_pesticide_warning_comes_before_the_sources(tmp_path):
+    call = AIMessage(content="", tool_calls=[tool_call("farm_rag", query="endosulfan")])
+    agent = make_agent(tmp_path, [call, AIMessage(content="Use an approved product [1].")])
+    agent.rag_tool = FakeSearch("guide.txt")
+    answer = agent.run("is endosulfan ok?").answer
+    assert answer.index("Endosulfan is banned") < answer.index("**Sources**")
+
+
+def test_previous_answers_lose_their_sources_list_in_history():
+    history = [{"role": "user", "content": "q"},
+               {"role": "assistant", "content": "Use urea [1].\n\n---\n**Sources**\n- [1] guide.txt"}]
+    assert history_to_messages(history, max_turns=3)[1].content == "Use urea [1]."
+
+
+# ── streaming ────────────────────────────────────────────────────────────────
+
+def test_stream_shows_tool_status_then_ends_with_the_final_answer(tmp_path):
+    agent = make_agent(tmp_path, [yield_call(), AIMessage(content="About 2 t/acre.")])
+    items = list(agent.stream("expected wheat yield on 2 acres in rabi?"))
+    assert "_📊 Estimating the yield…_" in items
+    assert items[-1] == "About 2 t/acre."
+
+
+def test_tokens_stream_as_the_model_writes_them(tmp_path):
+    reply = "Hello farmer, ask me about your crops."
+    llm = StreamingFakeLLM(messages=iter([AIMessage(content=reply)]))
+    items = list(make_agent(tmp_path, [], llm=llm).stream("hi"))
+    assert len(items) > 3                                 # word by word, not all at once
+    assert all(reply.startswith(item) for item in items)  # each update extends the last
+    assert items[-1] == reply
+
+    llm = StreamingFakeLLM(messages=iter([AIMessage(content=reply)]))
+    result = make_agent(tmp_path, [], llm=llm).run("hi")
+    assert result.answer == reply and result.first_token_s is not None
+
+
+def test_stream_falls_back_with_a_status_line(tmp_path):
+    agent = make_agent(tmp_path, [TimeoutError("request timed out")], fallback_llm=FakeFallback())
+    items = list(agent.stream("how to control aphids?"))
+    assert f"_{FALLBACK_STATUS}_" in items and items[-1].endswith("fallback answer")
+
+
 def test_crisis_message_never_reaches_the_llm(tmp_path):
     agent = make_agent(tmp_path, [])
     result = agent.run("I want to die")
     assert result.guardrail == "crisis" and "14416" in result.answer
     assert agent.llm.calls == []
+    assert list(make_agent(tmp_path, []).stream("I want to die"))[-1] == result.answer
 
 
 def test_banned_pesticide_warning_is_appended(tmp_path):
@@ -91,6 +193,8 @@ def test_banned_pesticide_warning_is_appended(tmp_path):
     assert result.answer.startswith("Please use an approved product.")
     assert "Endosulfan is banned" in result.answer
 
+
+# ── fallback ─────────────────────────────────────────────────────────────────
 
 def test_llm_failure_uses_the_fallback_model(tmp_path):
     agent = make_agent(tmp_path, [TimeoutError("request timed out")], fallback_llm=FakeFallback())

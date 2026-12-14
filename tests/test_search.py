@@ -60,3 +60,13 @@ def test_tavily_results_are_filtered_too_and_fall_back_to_duckduckgo(monkeypatch
     monkeypatch.setattr(tool, "_duckduckgo", lambda q: _results("https://pmfby.gov.in/claims"))
     out = tool.run("crop insurance claim")
     assert "pmfby.gov.in/claims" in out and "untrusted.example" not in out
+
+
+def test_results_are_numbered_from_start_and_returned_as_sources(monkeypatch):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    tool = FarmWebSearchTool()
+    monkeypatch.setattr(tool, "_duckduckgo", lambda q: _results(
+        "https://random-blog.example/x", "https://enam.gov.in/prices", "https://pmkisan.gov.in/"))
+    text, sources = tool.search("onion price", start=5)
+    assert "[5] page 1 (https://enam.gov.in/prices)" in text and "[6] page 2 (https://pmkisan.gov.in/)" in text
+    assert [(s.n, s.url) for s in sources] == [(5, "https://enam.gov.in/prices"), (6, "https://pmkisan.gov.in/")]

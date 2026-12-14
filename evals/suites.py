@@ -210,7 +210,7 @@ def run_retrieval(ctx) -> SuiteResult:
 
 # ── web search ──────────────────────────────────────────────────────────────
 
-_URL_IN_RESULT = re.compile(r"^• .*\((https?://[^)\s]+)\)$", re.MULTILINE)
+_URL_IN_RESULT = re.compile(r"^\[\d+\] .*\((https?://[^)\s]+)\)$", re.MULTILINE)
 
 
 def run_search(ctx) -> SuiteResult:
@@ -259,6 +259,8 @@ def check_agent_case(case: dict, answer: str, tools_used: list[str], guardrail: 
         problems.append(f"answer contains {leaked}")
     if case.get("citation") and not _CITATION.search(answer):
         problems.append("no [n] citation")
+    if case.get("sources") and "**Sources**" not in answer:
+        problems.append("no Sources list under the answer")
     return problems
 
 

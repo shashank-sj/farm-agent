@@ -67,7 +67,14 @@ def _is_rate_limit(error: Exception) -> bool:
 EMPTY_COMPOSER = {"text": "", "files": []}
 
 
+def _turn(history: list, message: str, answer: str) -> list:
+    return history + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}]
+
+
 def chat(payload: dict, history: list):
+    """Streams the reply: outputs are (chatbot, history_state, composer). While the
+    answer is being written only the chatbot changes; history_state is updated once,
+    with the final answer, so a half-written reply never becomes conversation history."""
     message = (payload.get("text") or "").strip()
     files = payload.get("files") or []
     image_path = files[0] if files else None
@@ -76,35 +83,36 @@ def chat(payload: dict, history: list):
         message = "Please analyse this image and tell me what's wrong with this plant."
 
     if not message:
-        return history, history, EMPTY_COMPOSER
+        yield history, history, EMPTY_COMPOSER
+        return
+
+    # Show the farmer's message (and clear the composer) straight away.
+    yield _turn(history, message, "_…_"), gr.skip(), EMPTY_COMPOSER
 
     try:
         farm_agent = load_agent()
     except Exception:
         # Details go to the server log only: error text can name config, paths or keys.
         logger.exception("Could not load the agent")
-        history = history + [
-            {"role": "user", "content": message},
-            {"role": "assistant", "content": "The assistant isn't available right now. Please try again later."},
-        ]
-        return history, history, EMPTY_COMPOSER
+        final = _turn(history, message, "The assistant isn't available right now. Please try again later.")
+        yield final, final, gr.skip()
+        return
 
+    answer = ""
     try:
-        # FarmAgent.run() already falls back to the local fine-tuned model when
+        # FarmAgent.stream() already falls back to the local fine-tuned model when
         # one is configured, so reaching this except means no answer was possible.
-        response = farm_agent.run(message=message, image_path=image_path, history=history).answer
+        for answer in farm_agent.stream(message=message, image_path=image_path, history=history):
+            yield _turn(history, message, answer), gr.skip(), gr.skip()
     except Exception as e:
         logger.exception("Chat request failed")
         if _is_rate_limit(e):
-            response = "Too many requests right now — please wait a moment and try again."
+            answer = "Too many requests right now — please wait a moment and try again."
         else:
-            response = "Something went wrong. Please try again."
+            answer = "Something went wrong. Please try again."
 
-    history = history + [
-        {"role": "user", "content": message},
-        {"role": "assistant", "content": response},
-    ]
-    return history, history, EMPTY_COMPOSER
+    final = _turn(history, message, answer)
+    yield final, final, gr.skip()
 
 
 def clear_chat():

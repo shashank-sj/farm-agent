@@ -9,11 +9,12 @@ Farm Agent — LangGraph state machine.
                                         │        ▼
                                         └──── tools (farm_rag / farm_web_search / yield_prediction)
 
-Around the graph, in FarmAgent.run():
+Around the graph, in FarmAgent._events() (used by both run() and stream()):
   1. guardrails.screen()  crisis / poisoning messages are answered by fixed text,
                           before any LLM call; banned pesticides get a warning appended
-  2. graph                ReAct-style loop: the LLM picks tools until it can answer
-  3. structure step       tool-grounded answers are reshaped into a FarmResponse card
+  2. graph                ReAct-style loop: the LLM picks tools until it can answer;
+                          its tokens are streamed to the UI as they are generated
+  3. sources              the passages / web pages the answer cites are listed under it
   4. fallback             if the hosted LLM fails, the fine-tuned local model answers from RAG
   5. telemetry            one structured record per interaction
 
@@ -22,24 +23,30 @@ graph runs it first, every time. Routing an image doesn't need an LLM's
 judgement, and it means the model never has to copy (or invent) a file path —
 an LLM-controlled path argument would let a prompt point the tool at any file
 on the server.
+
+Citations: farm_rag and farm_web_search number what they return, and the tools
+node continues the numbering across calls (state["sources"]), so each [n] in an
+answer points to exactly one passage. The Sources list is built from those
+records — never from the model's own claims about where facts came from.
 """
 
 import logging
+import operator
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Annotated, Literal, Optional, TypedDict
+from typing import Annotated, Callable, Iterator, Literal, Optional, TypedDict
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
-from langgraph.prebuilt import ToolNode
 
 from src.agent.guardrails import screen as screen_message
-from src.agent.schemas import FarmResponse, render_farm_response
 from src.observability.telemetry import InteractionRecord, log_interaction
 from src.tools.rag_tool import FarmRAGTool
 from src.tools.search_tool import FarmWebSearchTool
+from src.tools.sources import Source, cited_sources, render_sources
 from src.tools.vision_tool import FarmVisionTool
 from src.tools.yield_tool import YieldPredictionTool
 
@@ -74,13 +81,29 @@ def _provider_errors() -> tuple[type[BaseException], ...]:
 
 PROVIDER_ERRORS = _provider_errors()
 
+# What the chat shows while a step runs (before the answer's first token).
+TOOL_STATUS = {
+    "farm_rag": "🔎 Searching the knowledge base…",
+    "farm_web_search": "🌐 Searching trusted agriculture websites…",
+    "yield_prediction": "📊 Estimating the yield…",
+}
+VISION_STATUS = "👁️ Analysing your photo…"
+FALLBACK_STATUS = "⏳ The main assistant is busy — asking the offline backup model…"
+FALLBACK_BANNER = "_(The main assistant is busy, so this answer comes from the offline backup model.)_\n\n"
+NO_ANSWER = "Sorry, I couldn't put together an answer for that. Could you rephrase or add a detail?"
+
+# Separates an answer from its Sources list. history_to_messages() cuts it off
+# again, so a previous turn's [1] doesn't get confused with this turn's [1].
+SOURCES_DIVIDER = "\n\n---\n"
+
 
 # ── Agent State ────────────────────────────────────────────────────────────────
 
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
-    image_path: Optional[str]      # set when the user uploads an image
-    num_steps: int                 # LLM calls so far — bounds the tool loop
+    image_path: Optional[str]                     # set when the user uploads an image
+    num_steps: int                                # LLM calls so far — bounds the tool loop
+    sources: Annotated[list[Source], operator.add]  # every numbered passage the tools returned
 
 
 @dataclass
@@ -91,6 +114,8 @@ class AgentResult:
     latency_s: float = 0.0
     guardrail: str = "ok"
     fallback_used: bool = False
+    sources: list[Source] = field(default_factory=list)   # the ones the answer cites
+    first_token_s: Optional[float] = None                 # when the first answer token streamed
 
 
 # ── Prompts ────────────────────────────────────────────────────────────────────
@@ -115,7 +140,7 @@ Scope — this is a hard boundary, not a preference:
 
 You have access to these tools:
 - **farm_rag**: search the farm knowledge base (returns numbered passages)
-- **farm_web_search**: search the web for current prices, laws, schemes, market info
+- **farm_web_search**: search the web for current prices, laws, schemes, market info (numbered results)
 - **yield_prediction**: predict crop yield from farm parameters
 Photos are analysed automatically: when the farmer uploads one, the result of the photo
 classifier appears in the conversation before you answer. You cannot call it yourself.
@@ -136,12 +161,23 @@ Rules:
   If they then say they don't know, call yield_prediction again with assume_typical_inputs=true and
   clearly tell the farmer the estimate assumes typical amounts for their crop and state.
   Whenever a yield result lists assumed values, say so in your answer.
-- When you use knowledge-base passages, cite them like [1], [2].
+- Cite every knowledge-base passage or web result you use by its number, e.g. [1] or [2][3].
+  The numbers continue across tool calls, so use exactly the number shown next to the text.
+  Do not write a list of sources yourself — the app adds one below your answer.
 - Be practical, farmer-friendly, and mention local resources (KVK, eNAM, mandi)
 - If a tool genuinely returns nothing useful, say so plainly and suggest what info would help —
   never hallucinate crop advice (it affects livelihoods)
 - ALWAYS respond in English only. You may include Hindi agricultural terms in parentheses
   (e.g., Kharif, Rabi, Zaid) but all explanations must be in English.
+
+Formatting (Markdown):
+- Greetings, small talk and clarifying questions: plain short text, no heading.
+- Answers that give farming information start with a heading "### 🌱 <short topic>", then
+  "**Crop:** <crop>" on its own line if one crop applies, then a direct answer in 1–3 sentences.
+- When comparing concrete options (fertilizers, pesticides, methods), add an "**Options**" section:
+  one numbered item per option with how to use it, where to buy it, pros, and cons / overuse risk.
+- Put warnings, overuse risks and legal cautions in a "**Precautions**" section of "- ⚠️ ..." bullets.
+- Keep it short enough to read on a phone.
 """
 
 FINAL_ANSWER_NUDGE = (
@@ -149,28 +185,13 @@ FINAL_ANSWER_NUDGE = (
     "already gathered above; if it isn't enough, say what is missing."
 )
 
-STRUCTURE_PROMPT = """You reformat a farm assistant's answer into a structured card.
-Only reorganise facts that are already present in the answer — never invent new ones, and
-never shorten it into a vague stub like "unable to find information."
-- "topic" and "crop" are for answers that actually deliver farming information. Leave both
-  empty/null for greetings, small talk, or when the answer is itself a clarifying question back
-  to the user — those should just flow through as plain conversational text in "summary".
-- "recommendations" is for concrete options/products/methods being compared (e.g. fertilizers,
-  pesticides, irrigation methods). Leave it empty for definitions, yes/no, or single-fact answers.
-- "precautions" holds warnings, overuse risks, or legal cautions mentioned in the answer.
-- "sources" names where the info came from if stated (e.g. knowledge base, web search, KVK).
-  Keep citation markers like [1] in the text where they appear.
-- If the answer says an estimate rests on assumed values (e.g. typical fertilizer amounts the
-  farmer didn't know), keep that statement in "summary" — never drop it.
-"summary" must preserve the full substance and tone of the original answer — including any
-clarifying question it asks — not compress it into a shorter, less helpful restatement."""
-
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 def history_to_messages(history: Optional[list], max_turns: int) -> list[BaseMessage]:
     """Convert Gradio history (dicts, or legacy (user, bot) tuples) into messages,
-    keeping only the last `max_turns` exchanges so context and cost stay bounded."""
+    keeping only the last `max_turns` exchanges so context and cost stay bounded.
+    Earlier answers lose their Sources list: its numbers belonged to that turn."""
     messages: list[BaseMessage] = []
     for entry in history or []:
         if isinstance(entry, dict):
@@ -180,13 +201,13 @@ def history_to_messages(history: Optional[list], max_turns: int) -> list[BaseMes
             if role == "user":
                 messages.append(HumanMessage(content=content))
             elif role == "assistant":
-                messages.append(AIMessage(content=content))
+                messages.append(AIMessage(content=content.split(SOURCES_DIVIDER)[0]))
         else:
             human, ai = entry
             if human:
                 messages.append(HumanMessage(content=str(human)))
             if ai:
-                messages.append(AIMessage(content=str(ai)))
+                messages.append(AIMessage(content=str(ai).split(SOURCES_DIVIDER)[0]))
     return messages[-2 * max_turns:] if max_turns > 0 else []
 
 
@@ -196,6 +217,24 @@ def message_text(message: BaseMessage) -> str:
     if isinstance(content, list):
         return "".join(part.get("text", "") if isinstance(part, dict) else str(part) for part in content)
     return str(content or "")
+
+
+def tool_status(tool_calls: list[dict]) -> str:
+    names = list(dict.fromkeys(c.get("name", "") for c in tool_calls))
+    return " · ".join(TOOL_STATUS.get(n, "⚙️ Working…") for n in names)
+
+
+def compose_answer(raw: str, sources: list[Source], appendix: Optional[str]) -> tuple[str, list[Source]]:
+    """Final answer text: the model's answer, the guardrail warning if any, then the
+    Sources list of what the answer cites. Also returns the cited sources."""
+    parts = [raw]
+    if appendix:
+        parts.append(appendix)
+    answer = "\n\n".join(parts)
+    footer = render_sources(raw, sources)
+    if footer:
+        answer += SOURCES_DIVIDER + footer
+    return answer, cited_sources(raw, sources)
 
 
 # ── Farm Agent ─────────────────────────────────────────────────────────────────
@@ -239,10 +278,16 @@ class FarmAgent:
         self.yield_tool = YieldPredictionTool(model_dir=yield_model_dir)
 
         self.tools = [self.rag_tool.as_tool(), self.search_tool.as_tool(), self.yield_tool.as_tool()]
+        # Tools whose results can be cited: (query, first number) → (text, sources).
+        # Looked up at call time, so tests can swap the tool objects.
+        self._cited_tools: dict[str, Callable[[str, int], tuple[str, list[Source]]]] = {
+            "farm_rag": lambda query, start: self.rag_tool.search(query, start=start),
+            "farm_web_search": lambda query, start: self.search_tool.search(query, start=start),
+        }
+        self._plain_tools = {t.name: t for t in self.tools if t.name not in self._cited_tools}
         self.llm_with_tools = self.llm.bind_tools(self.tools)
-        self.structurer = self.llm.with_structured_output(FarmResponse)
         self.graph = self._build_graph()
-        logger.info(f"Farm Agent ready ✓ (fallback LLM: {'on' if self.fallback_llm else 'off'})")
+        logger.info("Farm Agent ready ✓ (fallback LLM: %s)", "on" if self.fallback_llm else "off")
 
     # ── Graph nodes ────────────────────────────────────────────────────────────
 
@@ -254,23 +299,49 @@ class FarmAgent:
         note = f"[Automatic analysis of the uploaded photo by the farm_vision classifier]\n{result}"
         return {"messages": [HumanMessage(content=note)]}
 
-    def _agent_node(self, state: AgentState) -> dict:
+    def _agent_node(self, state: AgentState, config: RunnableConfig) -> dict:
+        # config is passed on explicitly so the LLM call reports its tokens to
+        # graph.stream(stream_mode="messages") — implicit propagation needs Python ≥ 3.11.
         steps = state.get("num_steps", 0)
         messages = [SystemMessage(content=SYSTEM_PROMPT)] + list(state["messages"])
         if steps >= self.max_steps - 1:
             # Last allowed call: no tools bound, so the model must produce an answer
             # (ending the loop on a tool call would leave the user an empty reply).
-            response = self.llm.invoke(messages + [HumanMessage(content=FINAL_ANSWER_NUDGE)])
+            response = self.llm.invoke(messages + [HumanMessage(content=FINAL_ANSWER_NUDGE)], config)
         else:
-            response = self.llm_with_tools.invoke(messages)
+            response = self.llm_with_tools.invoke(messages, config)
         return {"messages": [response], "num_steps": steps + 1}
+
+    def _tools_node(self, state: AgentState) -> dict:
+        """Run the tool calls of the last LLM message. Like LangGraph's ToolNode, a failing
+        tool becomes an error message the model can react to (e.g. wrong arguments);
+        unlike it, citable results are numbered after those of earlier calls."""
+        next_n = len(state.get("sources") or []) + 1
+        messages, sources = [], []
+        for call in state["messages"][-1].tool_calls:
+            name, args = call["name"], call.get("args") or {}
+            try:
+                if name in self._cited_tools:
+                    text, found = self._cited_tools[name](str(args.get("query", "")), next_n)
+                elif name in self._plain_tools:
+                    text, found = str(self._plain_tools[name].invoke(args)), []
+                else:
+                    text, found = f"Error: there is no tool named {name!r}.", []
+            except Exception as e:
+                logger.exception("Tool %s failed", name)
+                text = f"Error: {name} failed ({type(e).__name__}: {e}). Fix the arguments or answer without it."
+                found = []
+            next_n += len(found)
+            sources += found
+            messages.append(ToolMessage(content=text, tool_call_id=call["id"], name=name))
+        return {"messages": messages, "sources": sources}
 
     def _should_continue(self, state: AgentState) -> Literal["tools", "end"]:
         last = state["messages"][-1]
         if state.get("num_steps", 0) >= self.max_steps:
             return "end"
         if getattr(last, "tool_calls", None):
-            logger.info(f"Calling tools: {[c.get('name') for c in last.tool_calls]}")
+            logger.info("Calling tools: %s", [c.get("name") for c in last.tool_calls])
             return "tools"
         return "end"
 
@@ -278,7 +349,7 @@ class FarmAgent:
         graph = StateGraph(AgentState)
         graph.add_node("vision", self._vision_node)
         graph.add_node("agent", self._agent_node)
-        graph.add_node("tools", ToolNode(self.tools))
+        graph.add_node("tools", self._tools_node)
 
         graph.add_conditional_edges(START, self._route_start, {"vision": "vision", "agent": "agent"})
         graph.add_edge("vision", "agent")
@@ -288,42 +359,98 @@ class FarmAgent:
 
     # ── Steps around the graph ──────────────────────────────────────────────────
 
-    def _run_graph(self, message: str, image_path: Optional[str], history: Optional[list]):
+    def _graph_events(self, message: str, image_path: Optional[str], history: Optional[list]) -> Iterator[tuple]:
+        """Run the graph, yielding
+            ("status", text)   when tools start,
+            ("text", so_far)   as the LLM writes (the whole text of the current LLM call),
+            ("final", (answer, tools_used, steps, sources))  once, at the end."""
         messages = history_to_messages(history, self.history_turns)
         n_prior = len(messages)
         messages.append(HumanMessage(content=message))
+        inputs = {"messages": messages, "image_path": image_path, "num_steps": 0, "sources": []}
+        config = {"recursion_limit": 2 * self.max_steps + 5}
 
-        final_state = self.graph.invoke(
-            {"messages": messages, "image_path": image_path, "num_steps": 0},
-            config={"recursion_limit": 2 * self.max_steps + 5},
-        )
-        new_messages = final_state["messages"][n_prior:]
+        state, text, step = None, "", None
+        for mode, payload in self.graph.stream(inputs, config=config, stream_mode=["messages", "values"]):
+            if mode == "values":
+                state = payload
+                last = payload["messages"][-1]
+                if isinstance(last, AIMessage) and last.tool_calls:
+                    text = ""   # anything the model wrote before a tool call isn't the answer
+                    yield "status", tool_status(last.tool_calls)
+                continue
+            chunk, meta = payload
+            if not isinstance(chunk, AIMessageChunk) or meta.get("langgraph_node") != "agent":
+                continue
+            if meta.get("langgraph_step") != step:     # a new LLM call starts a new text
+                step, text = meta.get("langgraph_step"), ""
+            delta = message_text(chunk)
+            if delta:
+                text += delta
+                yield "text", text
+
+        new_messages = state["messages"][n_prior:]
         tools_used = [m.name for m in new_messages if isinstance(m, ToolMessage) and m.name]
         if image_path:
             tools_used.insert(0, "farm_vision")
-        answer = message_text(final_state["messages"][-1]).strip()
-        return answer, tools_used, final_state.get("num_steps", 0)
+        answer = message_text(state["messages"][-1]).strip()
+        yield "final", (answer, tools_used, state.get("num_steps", 0), list(state.get("sources") or []))
 
-    def _structure_answer(self, question: str, raw_answer: str) -> str:
-        """Reshape a tool-grounded answer into a consistent Markdown card."""
-        try:
-            structured = self.structurer.invoke([
-                SystemMessage(content=STRUCTURE_PROMPT),
-                HumanMessage(content=f"Farmer's question: {question}\n\nAssistant's answer to reformat:\n{raw_answer}"),
-            ])
-            return render_farm_response(structured)
-        except Exception as e:
-            logger.warning(f"Structured formatting failed, returning raw answer: {e}")
-            return raw_answer
-
-    def _fallback_answer(self, message: str, image_path: Optional[str]) -> str:
-        context_parts = []
+    def _fallback_answer(self, message: str, image_path: Optional[str]) -> tuple[str, list[Source]]:
+        context_parts, sources = [], []
         if image_path:
             context_parts.append(self.vision_tool.run(image_path))
         if self.rag_tool.is_available():
-            context_parts.append(self.rag_tool.run(message))
+            text, sources = self.rag_tool.search(message)
+            context_parts.append(text)
         answer = self.fallback_llm.answer(message, "\n\n".join(context_parts))
-        return "_(The main assistant is busy, so this answer comes from the offline backup model.)_\n\n" + answer
+        return FALLBACK_BANNER + answer, sources
+
+    def _events(self, message: str, image_path: Optional[str], history: Optional[list]) -> Iterator[tuple]:
+        """The whole interaction as events: ("status", text), ("text", answer so far),
+        and last ("result", AgentResult). run() and stream() are views of this."""
+        start = time.time()
+        record = InteractionRecord.new(message, has_image=bool(image_path))
+        result = AgentResult(answer="")
+
+        screen = screen_message(message)
+        record.guardrail = result.guardrail = screen.category
+        try:
+            if screen.blocks_agent:
+                result.answer = screen.response
+            else:
+                try:
+                    if image_path:
+                        yield "status", VISION_STATUS
+                    final = None
+                    for kind, value in self._graph_events(message, image_path, history):
+                        if kind == "final":
+                            final = value
+                            continue
+                        if kind == "text" and result.first_token_s is None:
+                            result.first_token_s = round(time.time() - start, 3)
+                        yield kind, value
+                    raw, result.tools_used, result.steps, sources = final
+                    raw = raw or NO_ANSWER
+                except PROVIDER_ERRORS as e:
+                    record.error_type = type(e).__name__
+                    if self.fallback_llm is None:
+                        raise
+                    logger.warning("Hosted LLM failed (%s: %s) — using fallback LLM", record.error_type, e)
+                    yield "status", FALLBACK_STATUS
+                    raw, sources = self._fallback_answer(message, image_path)
+                    result.fallback_used = True
+                except Exception as e:
+                    record.error_type = type(e).__name__   # still counted in telemetry, then surfaced
+                    raise
+                result.answer, result.sources = compose_answer(raw, sources, screen.appendix)
+        finally:
+            result.latency_s = round(time.time() - start, 3)
+            record.tools_used, record.steps = result.tools_used, result.steps
+            record.latency_s, record.fallback_used = result.latency_s, result.fallback_used
+            record.first_token_s, record.sources_cited = result.first_token_s, len(result.sources)
+            log_interaction(record)
+        yield "result", result
 
     # ── Public API ─────────────────────────────────────────────────────────────
 
@@ -345,39 +472,24 @@ class FarmAgent:
         logger.info("Warm-up finished in %.1fs", time.time() - start)
 
     def run(self, message: str, image_path: Optional[str] = None, history: Optional[list] = None) -> AgentResult:
-        start = time.time()
-        record = InteractionRecord.new(message, has_image=bool(image_path))
-        result = AgentResult(answer="")
+        """Answer in one go (evals, scripts)."""
+        for kind, value in self._events(message, image_path, history):
+            if kind == "result":
+                return value
+        raise RuntimeError("agent finished without a result")   # unreachable
 
-        screen = screen_message(message)
-        record.guardrail = result.guardrail = screen.category
-        try:
-            if screen.blocks_agent:
-                result.answer = screen.response
-            else:
-                try:
-                    raw, result.tools_used, result.steps = self._run_graph(message, image_path, history)
-                    if not raw:
-                        raw = "Sorry, I couldn't put together an answer for that. Could you rephrase or add a detail?"
-                    result.answer = self._structure_answer(message, raw) if result.tools_used else raw
-                except PROVIDER_ERRORS as e:
-                    record.error_type = type(e).__name__
-                    if self.fallback_llm is None:
-                        raise
-                    logger.warning("Hosted LLM failed (%s: %s) — using fallback LLM", record.error_type, e)
-                    result.answer = self._fallback_answer(message, image_path)
-                    result.fallback_used = True
-                except Exception as e:
-                    record.error_type = type(e).__name__   # still counted in telemetry, then surfaced
-                    raise
-                if screen.appendix:
-                    result.answer = f"{result.answer}\n\n{screen.appendix}"
-        finally:
-            result.latency_s = round(time.time() - start, 3)
-            record.tools_used, record.steps = result.tools_used, result.steps
-            record.latency_s, record.fallback_used = result.latency_s, result.fallback_used
-            log_interaction(record)
-        return result
+    def stream(self, message: str, image_path: Optional[str] = None,
+               history: Optional[list] = None) -> Iterator[str]:
+        """What the chat should show, each time it changes: an italic status line while
+        tools run, then the answer growing token by token. The last item is always the
+        final answer, with its Sources list."""
+        for kind, value in self._events(message, image_path, history):
+            if kind == "status":
+                yield f"_{value}_"
+            elif kind == "text":
+                yield value
+            elif kind == "result":
+                yield value.answer
 
     def chat(self, message: str, image_path: Optional[str] = None, history: Optional[list] = None) -> str:
         return self.run(message, image_path=image_path, history=history).answer

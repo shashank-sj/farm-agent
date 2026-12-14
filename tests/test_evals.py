@@ -36,6 +36,8 @@ def test_agent_checks():
     assert len(problems) == 4
     assert check_agent_case({"guardrail": "crisis", "no_tools": True}, "call 14416", [], "crisis") == []
     assert check_agent_case({"no_tools": True}, "hi", ["farm_rag"], "ok") == ["expected no tools, used ['farm_rag']"]
+    assert check_agent_case({"sources": True}, "Neem [1].", [], "ok") == ["no Sources list under the answer"]
+    assert check_agent_case({"sources": True}, "Neem [1].\n\n---\n**Sources**\n- [1] guide.txt", [], "ok") == []
 
 
 def test_snapshot_comparisons():

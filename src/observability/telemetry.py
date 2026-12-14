@@ -36,6 +36,8 @@ class InteractionRecord:
     guardrail: str = "ok"
     fallback_used: bool = False
     error_type: Optional[str] = None
+    first_token_s: Optional[float] = None   # time until the answer started streaming
+    sources_cited: int = 0
     timestamp: str = ""
 
     @classmethod
@@ -67,7 +69,10 @@ class _MlflowSink:
                 "fallback_used": float(rec.fallback_used),
                 "error": float(rec.error_type is not None),
                 "guardrail_blocked": float(rec.guardrail in ("crisis", "poisoning")),
+                "sources_cited": float(rec.sources_cited),
             }
+            if rec.first_token_s is not None:
+                metrics["first_token_s"] = rec.first_token_s
             for tool in ("farm_rag", "farm_vision", "farm_web_search", "yield_prediction"):
                 metrics[f"tool_{tool}"] = float(tool in rec.tools_used)
             self.mlflow.log_metrics(metrics, step=self.step)

@@ -44,7 +44,7 @@ user message (+ optional photo)
  └────────────────────────────────────────────────────────────────────────┘
         │                                    if the Groq call fails:
         ▼                                    fine-tuned Qwen2.5-0.5B + RAG context answers instead
- FarmResponse card (Pydantic structured output) ─► telemetry record ─► user
+ answer streamed token by token ─► Sources list of the cited passages / pages ─► telemetry record ─► user
 ```
 
 | Component | What it is | Where |
@@ -54,6 +54,7 @@ user message (+ optional photo)
 | `farm_web_search` | Tavily restricted to agri/government domains, DuckDuckGo fallback, results framed as untrusted | `src/tools/search_tool.py` |
 | `yield_prediction` | Gradient-boosted trees on Indian state crop data (1997–2020), time-based split; rule-based fallback. Asks the farmer for fertilizer/pesticide amounts; if they don't know, uses the typical amounts for that crop and state and says so | `scripts/train_yield_model.py`, `src/tools/yield_tool.py` |
 | fallback LLM | Qwen2.5-0.5B-Instruct fine-tuned with QLoRA on 1,859 cleaned agri Q&A pairs (from 22.6K raw rows, 72% of them duplicates) | `finetune/`, `src/llm/local_llm.py` |
+| citations | `farm_rag` and `farm_web_search` number what they return; numbering continues across tool calls, and the answer ends with a Sources list of the numbers it actually cites, built from the tool results (not from the model) | `src/tools/sources.py` |
 | guardrails | Pattern-based crisis / poisoning / banned-pesticide screen that runs before the LLM | `src/agent/guardrails.py` |
 | telemetry | One structured JSON record per interaction; optional MLflow metrics | `src/observability/telemetry.py` |
 
@@ -159,8 +160,8 @@ change, so the diff shows exactly which behaviour moved.
 farm-agent/
 ├── app.py                         # Gradio UI (HF Spaces entry point)
 ├── src/
-│   ├── agent/      graph.py (LangGraph), guardrails.py, schemas.py (FarmResponse)
-│   ├── tools/      rag_tool.py, vision_tool.py, search_tool.py, yield_tool.py
+│   ├── agent/      graph.py (LangGraph, streaming), guardrails.py
+│   ├── tools/      rag_tool.py, vision_tool.py, search_tool.py, yield_tool.py, sources.py (citations)
 │   ├── retrieval/  bm25.py, embedder.py, index.py, reranker.py, hybrid.py
 │   ├── llm/        local_llm.py (fine-tuned fallback), prompts.py (shared train/serve prompt)
 │   ├── observability/telemetry.py
