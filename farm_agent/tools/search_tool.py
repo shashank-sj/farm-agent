@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from src.tools.sources import Source
+from farm_agent.tools.sources import Source
 
 logger = logging.getLogger("farm-tools")
 

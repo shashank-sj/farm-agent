@@ -11,7 +11,7 @@ score that can be defended.
 Outputs (in --out):
     weights/best.pt           trained classifier
     test_metrics.json         accuracy, macro-F1, per-class P/R/F1, ECE, coverage at the
-                              confidence gates used by src/tools/vision_tool.py
+                              confidence gates used by farm_agent/tools/vision_tool.py
     confusion_matrix.csv
 
 Usage (Kaggle GPU):

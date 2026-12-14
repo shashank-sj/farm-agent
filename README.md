@@ -4,7 +4,8 @@ emoji: 👁
 colorFrom: red
 colorTo: purple
 sdk: gradio
-sdk_version: 6.13.0
+sdk_version: 6.33.0
+python_version: "3.11"
 app_file: app.py
 pinned: false
 license: mit
@@ -49,14 +50,14 @@ user message (+ optional photo)
 
 | Component | What it is | Where |
 |---|---|---|
-| `farm_rag` | Hybrid retrieval: BM25 (from scratch) + FAISS (BGE-small embeddings) → Reciprocal Rank Fusion → cross-encoder re-ranking (MiniLM) | `src/retrieval/`, `src/tools/rag_tool.py` |
-| vision | YOLOv8s-cls, 27 classes (15 PlantVillage leaf classes + 12 insect classes), confidence-gated, beneficial insects flagged | `src/tools/vision_tool.py` |
-| `farm_web_search` | Tavily restricted to agri/government domains, DuckDuckGo fallback, results framed as untrusted | `src/tools/search_tool.py` |
-| `yield_prediction` | Gradient-boosted trees on Indian state crop data (1997–2020), time-based split; rule-based fallback. Asks the farmer for fertilizer/pesticide amounts; if they don't know, uses the typical amounts for that crop and state and says so | `scripts/train_yield_model.py`, `src/tools/yield_tool.py` |
-| fallback LLM | Qwen2.5-0.5B-Instruct fine-tuned with QLoRA on 1,859 cleaned agri Q&A pairs (from 22.6K raw rows, 72% of them duplicates) | `finetune/`, `src/llm/local_llm.py` |
-| citations | `farm_rag` and `farm_web_search` number what they return; numbering continues across tool calls, and the answer ends with a Sources list of the numbers it actually cites, built from the tool results (not from the model) | `src/tools/sources.py` |
-| guardrails | Pattern-based crisis / poisoning / banned-pesticide screen that runs before the LLM | `src/agent/guardrails.py` |
-| telemetry | One structured JSON record per interaction; optional MLflow metrics | `src/observability/telemetry.py` |
+| `farm_rag` | Hybrid retrieval: BM25 (from scratch) + FAISS (BGE-small embeddings) → Reciprocal Rank Fusion → cross-encoder re-ranking (MiniLM) | `farm_agent/retrieval/`, `farm_agent/tools/rag_tool.py` |
+| vision | YOLOv8s-cls, 27 classes (15 PlantVillage leaf classes + 12 insect classes), confidence-gated, beneficial insects flagged | `farm_agent/tools/vision_tool.py` |
+| `farm_web_search` | Tavily restricted to agri/government domains, DuckDuckGo fallback, results framed as untrusted | `farm_agent/tools/search_tool.py` |
+| `yield_prediction` | Gradient-boosted trees on Indian state crop data (1997–2020), time-based split; rule-based fallback. Asks the farmer for fertilizer/pesticide amounts; if they don't know, uses the typical amounts for that crop and state and says so | `scripts/train_yield_model.py`, `farm_agent/tools/yield_tool.py` |
+| fallback LLM | Qwen2.5-0.5B-Instruct fine-tuned with QLoRA on 1,859 cleaned agri Q&A pairs (from 22.6K raw rows, 72% of them duplicates) | `finetune/`, `farm_agent/llm/local_llm.py` |
+| citations | `farm_rag` and `farm_web_search` number what they return; numbering continues across tool calls, and the answer ends with a Sources list of the numbers it actually cites, built from the tool results (not from the model) | `farm_agent/tools/sources.py` |
+| guardrails | Pattern-based crisis / poisoning / banned-pesticide screen that runs before the LLM | `farm_agent/agent/guardrails.py` |
+| telemetry | One structured JSON record per interaction; optional MLflow metrics | `farm_agent/observability/telemetry.py` |
 
 ### Design decisions
 
@@ -86,7 +87,7 @@ Each number comes from a script in this repo, run in the Kaggle notebooks in `no
 | Vision, held-out test (shipped `best.pt`, reproducible split, 1,393 images, 27 classes) | top-1 96.5%, macro-F1 0.959, ECE 0.020; weakest classes beetle (F1 0.76) and caterpillar (0.78) | `results/vision/test_metrics.json` |
 | Retrieval, 1,922 queries / 2,039 answers, 95% bootstrap CIs | cross-encoder re-ranking: MRR@10 0.543 → 0.570 and Recall@1 0.435 → 0.474 over dense (significant); RRF hybrid *without* re-ranking is worse than dense (MRR 0.498), so the no-re-ranker fallback is dense | `results/retrieval/retrieval_eval.md` |
 | Yield model vs lookup baseline (test years ≥ 2016) | MAE 0.96 vs 1.10 t/ha; median error 16.0% vs 20.7%; R² (log) 0.935 vs 0.893. A random split would report 0.70, which is optimistic | `outputs/yield_model/metadata.json` |
-| Test suite | 88 passed | `results/pytest.txt` |
+| Test suite | 111 passed | `results/pytest.txt` |
 | Regression evals (baseline, Kaggle CPU) | guardrails, yield, vision, retrieval (27/27), search and fallback pass; 14 documented guardrail gaps (Hindi / Marathi / Hinglish, trade names, 2 false positives). The agent suite runs in GitHub Actions | `evals/baseline.json` |
 | Fine-tune, 109 held-out questions: base → QLoRA → QLoRA + RAG (train-only index) | answer perplexity 9.97 → 6.82 → 4.94; ROUGE-L 0.134 → 0.231 → 0.313 | `results/finetune/SUMMARY.md` |
 | LLM judge (gpt-oss-120b, same 100 questions, 1–5) | correctness: base 2.74, QLoRA 2.81 (flat: fine-tuning changed style, 95 → 30 words, not knowledge), base + RAG **3.24**. Retrieval is what makes answers more correct | `results/finetune/eval_*.json` |
@@ -95,15 +96,35 @@ Each number comes from a script in this repo, run in the Kaggle notebooks in `no
 
 ## Quickstart
 
+Dependencies are managed with [uv](https://docs.astral.sh/uv/): `pyproject.toml` declares them,
+`uv.lock` pins every version, and torch comes from the CPU-only index.
+
 ```bash
 git clone https://github.com/shashank-sj/farm-agent && cd farm-agent
-pip install -r requirements.txt -r requirements-ingest.txt
-cp .env.example .env                              # add GROQ_API_KEY
-python -m scripts.build_rag_index --qa-dataset    # builds data/rag_index/
-python app.py
+uv sync --group ingest                                   # Python 3.11 + exact versions from uv.lock
+cp .env.example .env                                     # add GROQ_API_KEY
+uv run python -m scripts.build_rag_index --qa-dataset    # builds data/rag_index/
+uv run python app.py
 ```
 
-Tests: `pip install -r requirements-dev.txt && pytest` (offline — the LLM, embedder and re-ranker are faked).
+Tests: `uv run pytest` (offline — the LLM, embedder and re-ranker are faked). Lint: `uv run ruff check .`
+
+| Dependency group | For |
+|---|---|
+| (main) | serving the app |
+| `dev` (installed by default) | pytest, ruff |
+| `ingest` | building the RAG index: PDF / OCR / Hugging Face datasets |
+| `deploy` | the CI step that uploads to the HF Space |
+
+Changing dependencies: edit `pyproject.toml`, run `uv lock`, then regenerate the Space's `requirements.txt`
+(the HF Space only reads that file) — CI fails if it's out of date:
+
+```bash
+uv export --frozen --no-dev --no-emit-project --no-hashes --emit-index-url -o requirements.txt
+```
+
+Fine-tuning (`finetune/`) has its own `finetune/requirements.txt`: it runs on a CUDA GPU, while this
+project pins CPU torch.
 
 ## Training and evaluation (Kaggle)
 
@@ -141,7 +162,7 @@ Every report lists package versions that changed since the baseline, the usual c
 Where they run:
 - every deploy: guardrails, yield, vision and retrieval, against the index about to be shipped; a failure
   blocks the deploy;
-- `.github/workflows/evals.yml`: all suites, when `src/`, `evals/`, `outputs/` or requirements change,
+- `.github/workflows/evals.yml`: all suites, when `farm_agent/`, `evals/`, `outputs/` or dependencies change,
   every Monday, and on demand (Actions → Regression evals → Run workflow). Needs the `GROQ_API_KEY`
   repository secret for the agent suite (about 15 questions of Groq quota per run).
 
@@ -159,7 +180,8 @@ change, so the diff shows exactly which behaviour moved.
 ```
 farm-agent/
 ├── app.py                         # Gradio UI (HF Spaces entry point)
-├── src/
+├── pyproject.toml, uv.lock        # dependencies (requirements.txt is exported from uv.lock for the Space)
+├── farm_agent/
 │   ├── agent/      graph.py (LangGraph, streaming), guardrails.py
 │   ├── tools/      rag_tool.py, vision_tool.py, search_tool.py, yield_tool.py, sources.py (citations)
 │   ├── retrieval/  bm25.py, embedder.py, index.py, reranker.py, hybrid.py

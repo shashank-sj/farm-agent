@@ -97,10 +97,10 @@ def load(args):
 def make_context_fn(index_dir):
     if not index_dir:
         return lambda q: ""
-    from src.retrieval.embedder import SentenceTransformerEmbedder
-    from src.retrieval.hybrid import HybridRetriever
-    from src.retrieval.index import KnowledgeIndex
-    from src.retrieval.reranker import CrossEncoderReranker
+    from farm_agent.retrieval.embedder import SentenceTransformerEmbedder
+    from farm_agent.retrieval.hybrid import HybridRetriever
+    from farm_agent.retrieval.index import KnowledgeIndex
+    from farm_agent.retrieval.reranker import CrossEncoderReranker
 
     retriever = HybridRetriever(KnowledgeIndex.load(index_dir), SentenceTransformerEmbedder(), CrossEncoderReranker())
     return lambda q: "\n".join(f"- {h.chunk.text}" for h in retriever.retrieve(q, top_n=3))

@@ -1,4 +1,4 @@
-from src.retrieval.bm25 import BM25, tokenize
+from farm_agent.retrieval.bm25 import BM25, tokenize
 
 DOCS = [
     "Apply urea as a top dressing for nitrogen deficiency in wheat.",

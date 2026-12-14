@@ -17,3 +17,6 @@ mlflow.db
 *outputs/*
 ./outputs/*
 ./unused/*
+
+# uv
+.venv/

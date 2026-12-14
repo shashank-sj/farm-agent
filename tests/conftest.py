@@ -5,7 +5,7 @@ import zlib
 import numpy as np
 import pytest
 
-from src.retrieval.bm25 import tokenize
+from farm_agent.retrieval.bm25 import tokenize
 
 
 class HashEmbedder:

@@ -1,7 +1,7 @@
-from src.agri_qa import DATASET_ID
-from src.retrieval.index import Chunk
-from src.tools.rag_tool import format_hits, source_for_chunk
-from src.tools.sources import Source, cited_numbers, cited_sources, render_sources
+from farm_agent.agri_qa import DATASET_ID
+from farm_agent.retrieval.index import Chunk
+from farm_agent.tools.rag_tool import format_hits, source_for_chunk
+from farm_agent.tools.sources import Source, cited_numbers, cited_sources, render_sources
 
 
 def test_cited_numbers_in_order_of_first_appearance():

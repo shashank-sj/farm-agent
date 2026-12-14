@@ -1,5 +1,5 @@
 """
-Train the yield model used by src/tools/yield_tool.py.
+Train the yield model used by farm_agent/tools/yield_tool.py.
 
 Data: "Agricultural Crop Yield in Indian States" (Kaggle:
 akshatgupta7/crop-yield-in-indian-states-dataset, CC BY-SA 4.0), 1997–2020.
@@ -116,7 +116,7 @@ def lookup_baseline(train: pd.DataFrame, test: pd.DataFrame) -> np.ndarray:
 
 def input_medians(df: pd.DataFrame, recent_from_year: int = TEST_FROM_YEAR) -> dict:
     """Typical fertilizer / pesticide per hectare, for farmers who don't know theirs
-    (src/tools/yield_tool.py). Per-hectare fertilizer rises with the year in this
+    (farm_agent/tools/yield_tool.py). Per-hectare fertilizer rises with the year in this
     data, so "typical" is taken from recent seasons; a crop/state pair with no
     recent rows falls back to its all-years median."""
     recent = df[df["Crop_Year"] >= recent_from_year]

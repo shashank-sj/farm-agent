@@ -26,7 +26,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
-from src.retrieval.bm25 import tokenize
+from farm_agent.retrieval.bm25 import tokenize
 
 DATASET_ID = "KisanVaani/agriculture-qa-english-only"
 

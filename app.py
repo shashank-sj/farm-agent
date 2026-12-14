@@ -42,7 +42,7 @@ def load_agent():
             groq_api_key = os.getenv("GROQ_API_KEY", "")
             if not groq_api_key:
                 raise ValueError("GROQ_API_KEY not set. Add it to your .env or HF Space secrets.")
-            from src.agent import FarmAgent
+            from farm_agent.agent import FarmAgent
             agent = FarmAgent(groq_api_key=groq_api_key)
         except Exception:
             _agent_load_failed = True

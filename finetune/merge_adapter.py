@@ -1,6 +1,6 @@
 """
 Merge a LoRA/QLoRA adapter into its base model and save a standalone model
-(what src/llm/local_llm.py loads via LOCAL_LLM_MODEL).
+(what farm_agent/llm/local_llm.py loads via LOCAL_LLM_MODEL).
 
     python -m finetune.merge_adapter --adapter outputs/finetune/qlora/final \
         --out outputs/finetune/merged [--push-to-hub your-name/qwen2.5-0.5b-farm]

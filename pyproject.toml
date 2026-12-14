@@ -1,0 +1,90 @@
+[project]
+name = "farm-agent"
+version = "0.1.0"
+description = "Farm assistant for Indian farmers: LangGraph agent with hybrid RAG, photo diagnosis, yield prediction and a fine-tuned fallback LLM"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+# Lower bounds = oldest versions this code is known to work with. Exact
+# versions live in uv.lock; requirements.txt (for the HF Space) is exported from it.
+dependencies = [
+    # Agent and UI
+    "langchain-core>=1.0",
+    "langgraph>=1.0",
+    "langchain-groq>=1.0",
+    "groq>=1.0",                    # imported directly: provider error types decide when to fall back
+    "httpx>=0.27",                  # imported directly: network errors
+    "gradio>=6.0",                  # 6.x APIs: Chatbot(buttons=...), gr.skip()
+    "pydantic>=2.7",
+    "python-dotenv>=1.0",
+    # Retrieval (local embeddings + re-ranker, no API key)
+    "faiss-cpu>=1.8",
+    "sentence-transformers>=3.0",
+    "transformers>=4.46",           # imported directly by the fallback LLM
+    "numpy>=1.26",
+    # Vision
+    "ultralytics>=8.3",
+    "torch>=2.4",
+    "torchvision>=0.19",
+    "pillow>=10.0",
+    # Yield model. scikit-learn is pinned exactly: a pickled model must be loaded
+    # by the version that trained it (scripts/train_yield_model.py).
+    "scikit-learn==1.6.1",
+    "pandas>=2.2",
+    "joblib>=1.4",
+    # Web search: Tavily if TAVILY_API_KEY is set, DuckDuckGo otherwise
+    "tavily-python>=0.5",
+    "ddgs>=9.0",
+]
+
+[project.urls]
+Repository = "https://github.com/shashank-sj/farm-agent"
+Demo = "https://huggingface.co/spaces/shank-j/farm_agent"
+
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+# Building data/rag_index/ (scripts/build_rag_index.py, scripts/eval_retrieval.py) —
+# not needed to serve the app. OCR also needs the Tesseract binary itself
+# (apt-get install tesseract-ocr / brew install tesseract / choco install tesseract).
+ingest = ["pdfplumber>=0.11", "pytesseract>=0.3", "langchain-text-splitters>=0.3", "datasets>=2.20"]
+# The CI step that uploads the app to the HF Space
+deploy = ["huggingface-hub>=0.25"]
+# Fine-tuning (finetune/) is not here: it runs on a Kaggle/Colab GPU with CUDA
+# torch, while this project pins CPU torch. See finetune/requirements.txt.
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["farm_agent"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+# CPU-only torch: ~200 MB instead of ~2.5 GB of CUDA libraries, for CI and the
+# (CPU) HF Space. torchvision must come from the same index as torch — a PyPI
+# torchvision paired with CPU torch fails with "operator torchvision::nms does not exist".
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = ["unused", "notebooks"]
+
+[tool.ruff.lint]
+# Pin the rule set explicitly: newer ruff releases enable more rules by default,
+# which would make CI fail on a ruff upgrade rather than on a code change.
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E402"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]        # tests import scripts/ and evals/, which aren't part of the package
+testpaths = ["tests"]

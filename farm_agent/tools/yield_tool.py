@@ -117,7 +117,7 @@ class YieldPredictionTool:
             if trained_with and trained_with != sklearn.__version__:
                 logger.warning(
                     "Yield model trained with scikit-learn %s, running %s — pin the version in "
-                    "requirements.txt to avoid silent behaviour changes.", trained_with, sklearn.__version__)
+                    "pyproject.toml to avoid silent behaviour changes.", trained_with, sklearn.__version__)
             if "input_medians" not in self._meta:
                 logger.warning("Yield metadata has no input_medians: unknown fertilizer/pesticide amounts can't be "
                                "assumed, so those requests use the rule-based path. Rerun "

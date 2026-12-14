@@ -2,8 +2,8 @@ import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
-from src.agent.graph import FALLBACK_STATUS, FINAL_ANSWER_NUDGE, FarmAgent, history_to_messages
-from src.tools.sources import Source
+from farm_agent.agent.graph import FALLBACK_STATUS, FINAL_ANSWER_NUDGE, FarmAgent, history_to_messages
+from farm_agent.tools.sources import Source
 
 
 class FakeLLM:

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from src.tools.vision_tool import DEFAULT_MODEL_PATH, LABEL_METADATA, display_for, format_prediction
+from farm_agent.tools.vision_tool import DEFAULT_MODEL_PATH, LABEL_METADATA, display_for, format_prediction
 
 # The 27 class names stored in outputs/farm-vision/weights/best.pt
 MODEL_CLASSES = [

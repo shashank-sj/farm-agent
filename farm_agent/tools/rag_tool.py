@@ -8,10 +8,10 @@ from typing import Type
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
-from src.agri_qa import DATASET_ID as QA_DATASET_ID
-from src.retrieval.embedder import DEFAULT_EMBED_MODEL
-from src.retrieval.reranker import DEFAULT_RERANK_MODEL
-from src.tools.sources import Source
+from farm_agent.agri_qa import DATASET_ID as QA_DATASET_ID
+from farm_agent.retrieval.embedder import DEFAULT_EMBED_MODEL
+from farm_agent.retrieval.reranker import DEFAULT_RERANK_MODEL
+from farm_agent.tools.sources import Source
 
 logger = logging.getLogger("farm-tools")
 
@@ -50,9 +50,9 @@ class FarmRAGTool:
     def _get_retriever_unlocked(self):
         if self._retriever is None and not self.unavailable_reason:
             try:
-                from src.retrieval.embedder import SentenceTransformerEmbedder
-                from src.retrieval.hybrid import HybridRetriever
-                from src.retrieval.index import KnowledgeIndex
+                from farm_agent.retrieval.embedder import SentenceTransformerEmbedder
+                from farm_agent.retrieval.hybrid import HybridRetriever
+                from farm_agent.retrieval.index import KnowledgeIndex
 
                 if not KnowledgeIndex.exists(self.index_path):
                     self.unavailable_reason = f"no index at {self.index_path} (run scripts/build_rag_index.py)"
@@ -62,7 +62,7 @@ class FarmRAGTool:
                 embedder = SentenceTransformerEmbedder(self.embed_model)
                 reranker = None
                 if self.use_reranker:
-                    from src.retrieval.reranker import CrossEncoderReranker
+                    from farm_agent.retrieval.reranker import CrossEncoderReranker
                     reranker = CrossEncoderReranker(self.rerank_model)
                 self._retriever = HybridRetriever(index, embedder, reranker)
                 logger.info(f"RAG index loaded ✓ ({len(index.chunks)} chunks, reranker={'on' if reranker else 'off'})")

@@ -33,11 +33,11 @@ from pathlib import Path
 
 import numpy as np
 
-from src.agri_qa import answer_key, assign_groups, clean_pairs, group_split, load_raw
-from src.retrieval.embedder import SentenceTransformerEmbedder
-from src.retrieval.hybrid import MODES, HybridRetriever
-from src.retrieval.index import Chunk, KnowledgeIndex
-from src.retrieval.reranker import CrossEncoderReranker
+from farm_agent.agri_qa import answer_key, assign_groups, clean_pairs, group_split, load_raw
+from farm_agent.retrieval.embedder import SentenceTransformerEmbedder
+from farm_agent.retrieval.hybrid import MODES, HybridRetriever
+from farm_agent.retrieval.index import Chunk, KnowledgeIndex
+from farm_agent.retrieval.reranker import CrossEncoderReranker
 
 K = 10
 RECALL_AT = (1, 3, 5, 10)

@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from scripts.train_yield_model import FEATURE_ORDER, input_medians, make_model
-from src.tools.yield_tool import NEEDS_INPUTS_PREFIX, YieldPredictionTool
+from farm_agent.tools.yield_tool import NEEDS_INPUTS_PREFIX, YieldPredictionTool
 
 
 def test_rule_based_path_when_no_model(tmp_path):

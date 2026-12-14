@@ -42,13 +42,13 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
-from src.agent.guardrails import screen as screen_message
-from src.observability.telemetry import InteractionRecord, log_interaction
-from src.tools.rag_tool import FarmRAGTool
-from src.tools.search_tool import FarmWebSearchTool
-from src.tools.sources import Source, cited_sources, render_sources
-from src.tools.vision_tool import FarmVisionTool
-from src.tools.yield_tool import YieldPredictionTool
+from farm_agent.agent.guardrails import screen as screen_message
+from farm_agent.observability.telemetry import InteractionRecord, log_interaction
+from farm_agent.tools.rag_tool import FarmRAGTool
+from farm_agent.tools.search_tool import FarmWebSearchTool
+from farm_agent.tools.sources import Source, cited_sources, render_sources
+from farm_agent.tools.vision_tool import FarmVisionTool
+from farm_agent.tools.yield_tool import YieldPredictionTool
 
 logger = logging.getLogger("farm-agent")
 
@@ -268,7 +268,7 @@ class FarmAgent:
         self.llm = llm
 
         if fallback_llm == "env":
-            from src.llm.local_llm import LocalFarmLLM
+            from farm_agent.llm.local_llm import LocalFarmLLM
             fallback_llm = LocalFarmLLM.from_env()
         self.fallback_llm = fallback_llm
 

@@ -19,7 +19,7 @@ import threading
 import time
 from typing import Optional
 
-from src.llm.prompts import FT_SYSTEM_PROMPT, build_user_message
+from farm_agent.llm.prompts import FT_SYSTEM_PROMPT, build_user_message
 
 logger = logging.getLogger("farm-llm")
 

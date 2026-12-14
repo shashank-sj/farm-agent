@@ -29,8 +29,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Optional
 
-from src.retrieval.bm25 import BM25
-from src.retrieval.index import Chunk, KnowledgeIndex
+from farm_agent.retrieval.bm25 import BM25
+from farm_agent.retrieval.index import Chunk, KnowledgeIndex
 
 logger = logging.getLogger("farm-retrieval")
 

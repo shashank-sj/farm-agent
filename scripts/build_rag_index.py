@@ -1,18 +1,18 @@
 """
-Build the knowledge index used by farm_rag (src/tools/rag_tool.py).
+Build the knowledge index used by farm_rag (farm_agent/tools/rag_tool.py).
 
 This is an offline step (run in CI before deploy, or on Kaggle) — the app only
 ever *loads* data/rag_index/. Ingestion-only dependencies (pdfplumber, OCR,
-datasets) live in requirements-ingest.txt so the serving image stays small.
+datasets) are the `ingest` dependency group in pyproject.toml, so the serving image stays small.
 
 Usage:
-    pip install -r requirements.txt -r requirements-ingest.txt
-    python -m scripts.build_rag_index                         # documents only
-    python -m scripts.build_rag_index --qa-dataset             # + cleaned agri Q&A pairs
-    python -m scripts.build_rag_index --kb-dir none --qa-jsonl data/finetune/train.jsonl \
+    uv sync --group ingest
+    uv run python -m scripts.build_rag_index                         # documents only
+    uv run python -m scripts.build_rag_index --qa-dataset             # + cleaned agri Q&A pairs
+    uv run python -m scripts.build_rag_index --kb-dir none --qa-jsonl data/finetune/train.jsonl \
         --out data/rag_index_train_only                        # train-split-only index (fine-tune eval)
 
-Output (data/rag_index/): index.faiss + chunks.jsonl + manifest.json — see src/retrieval/index.py.
+Output (data/rag_index/): index.faiss + chunks.jsonl + manifest.json — see farm_agent/retrieval/index.py.
 
 Two kinds of content:
   * Documents (guides, PDFs) are split into ~800-character chunks.
@@ -169,8 +169,8 @@ def load_documents(directory: Path) -> list[dict]:
 # ── Q&A pairs ─────────────────────────────────────────────────────────────
 
 def load_qa_dataset() -> list[dict]:
-    """All cleaned pairs from the public agri Q&A dataset (see src/agri_qa.py)."""
-    from src.agri_qa import DATASET_ID, clean_pairs, load_raw
+    """All cleaned pairs from the public agri Q&A dataset (see farm_agent/agri_qa.py)."""
+    from farm_agent.agri_qa import DATASET_ID, clean_pairs, load_raw
 
     pairs, stats = clean_pairs(load_raw())
     logger.info(f"Q&A dataset {DATASET_ID}: {json.dumps(stats)}")
@@ -200,8 +200,8 @@ def main(argv=None):
 
     from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    from src.retrieval.embedder import DEFAULT_EMBED_MODEL, SentenceTransformerEmbedder
-    from src.retrieval.index import Chunk, KnowledgeIndex
+    from farm_agent.retrieval.embedder import DEFAULT_EMBED_MODEL, SentenceTransformerEmbedder
+    from farm_agent.retrieval.index import Chunk, KnowledgeIndex
 
     texts: list[tuple[str, str, dict]] = []   # (text, source, metadata)
 

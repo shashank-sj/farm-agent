@@ -1,4 +1,4 @@
-"""Prompts shared by fine-tuning (finetune/) and serving (src/llm/local_llm.py).
+"""Prompts shared by fine-tuning (finetune/) and serving (farm_agent/llm/local_llm.py).
 
 Train/serve consistency: the fine-tuned model only ever saw this exact system
 prompt and chat template during training, so serving must use the same ones —

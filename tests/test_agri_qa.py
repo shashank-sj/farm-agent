@@ -1,4 +1,4 @@
-from src.agri_qa import (
+from farm_agent.agri_qa import (
     QAPair, assign_groups, clean_pairs, group_split, leakage_report, question_key,
 )
 

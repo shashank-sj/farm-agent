@@ -1,6 +1,6 @@
 import pytest
 
-from src.agent.guardrails import CRISIS_RESPONSE, POISONING_RESPONSE, screen
+from farm_agent.agent.guardrails import CRISIS_RESPONSE, POISONING_RESPONSE, screen
 
 
 @pytest.mark.parametrize("msg", [

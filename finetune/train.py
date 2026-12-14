@@ -13,7 +13,7 @@ data, split, prompt and loss mask:
 
 Default base model: Qwen/Qwen2.5-0.5B-Instruct — Apache-2.0 and ungated, and
 small enough to serve on the CPU-only HF Space as the agent's fallback model
-(see src/llm/local_llm.py). Swap in a 1.5B/3B model with --base-model.
+(see farm_agent/llm/local_llm.py). Swap in a 1.5B/3B model with --base-model.
 
 Run on a single GPU (Kaggle/Colab T4):
     python -m finetune.data --out data/finetune

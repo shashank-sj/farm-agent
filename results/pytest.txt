@@ -1,7 +1,7 @@
 ============================= test session starts ==============================
-platform linux -- Python 3.11.17, pytest-9.2.0, pluggy-1.7.0 -- /tmp/venv/bin/python
+platform linux -- Python 3.11.17, pytest-9.2.0, pluggy-1.7.0 -- /tmp/farm-agent/.venv/bin/python
 rootdir: /tmp/farm-agent
-configfile: pytest.ini
+configfile: pyproject.toml
 testpaths: tests
 plugins: langsmith-0.16.12, anyio-4.16.0
 collecting ... collected 111 items
@@ -118,4 +118,4 @@ tests/test_yield.py::test_typical_amount_falls_back_from_state_to_crop_to_global
 tests/test_yield.py::test_old_metadata_without_medians_uses_rule_based_path PASSED [ 99%]
 tests/test_yield.py::test_input_medians_prefer_recent_years PASSED       [100%]
 
-============================= 111 passed in 28.86s =============================
+============================= 111 passed in 20.56s =============================

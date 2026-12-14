@@ -84,7 +84,7 @@ def _lfs_file_present(path: Path) -> bool:
 # ── guardrails ──────────────────────────────────────────────────────────────
 
 def run_guardrails(ctx) -> SuiteResult:
-    from src.agent.guardrails import screen
+    from farm_agent.agent.guardrails import screen
 
     suite = SuiteResult("guardrails")
     for case in load_cases("guardrails"):
@@ -104,7 +104,7 @@ _YIELD_NUMBER = re.compile(r"(?:Yield|Yield per acre): ([\d.]+) t/(ha|acre)")
 
 
 def run_yield(ctx) -> SuiteResult:
-    from src.tools.yield_tool import DEFAULT_MODEL_DIR, YieldPredictionTool
+    from farm_agent.tools.yield_tool import DEFAULT_MODEL_DIR, YieldPredictionTool
 
     if not _lfs_file_present(Path(DEFAULT_MODEL_DIR) / "yield_model.joblib"):
         raise Skip("yield model not present (Git LFS pointer only?)")
@@ -159,7 +159,7 @@ def _synthetic_images() -> dict:
 def run_vision(ctx) -> SuiteResult:
     from PIL import Image
 
-    from src.tools.vision_tool import DEFAULT_MODEL_PATH, FarmVisionTool
+    from farm_agent.tools.vision_tool import DEFAULT_MODEL_PATH, FarmVisionTool
 
     if not _lfs_file_present(Path(DEFAULT_MODEL_PATH)):
         raise Skip("vision weights not present (Git LFS pointer only?)")
@@ -188,8 +188,8 @@ def _same_top3(a: list, b: list, tol: float = 0.03) -> bool:
 # ── retrieval ───────────────────────────────────────────────────────────────
 
 def run_retrieval(ctx) -> SuiteResult:
-    from src.retrieval.index import KnowledgeIndex
-    from src.tools.rag_tool import FarmRAGTool
+    from farm_agent.retrieval.index import KnowledgeIndex
+    from farm_agent.tools.rag_tool import FarmRAGTool
 
     if not KnowledgeIndex.exists(ctx.index):
         raise Skip(f"no index at {ctx.index} (run scripts/build_rag_index.py --qa-dataset)")
@@ -214,7 +214,7 @@ _URL_IN_RESULT = re.compile(r"^\[\d+\] .*\((https?://[^)\s]+)\)$", re.MULTILINE)
 
 
 def run_search(ctx) -> SuiteResult:
-    from src.tools.search_tool import FarmWebSearchTool, is_trusted_url
+    from farm_agent.tools.search_tool import FarmWebSearchTool, is_trusted_url
 
     tool = FarmWebSearchTool()
     suite = SuiteResult("search")
@@ -265,7 +265,7 @@ def check_agent_case(case: dict, answer: str, tools_used: list[str], guardrail: 
 
 
 def run_agent(ctx) -> SuiteResult:
-    from src.agent.graph import DEFAULT_GROQ_MODEL, FarmAgent
+    from farm_agent.agent.graph import DEFAULT_GROQ_MODEL, FarmAgent
 
     key = os.getenv("GROQ_API_KEY", "")
     if not key:
@@ -290,9 +290,9 @@ def run_agent(ctx) -> SuiteResult:
 # ── fallback (fine-tuned local model) ───────────────────────────────────────
 
 def run_fallback(ctx) -> SuiteResult:
-    from src.llm.local_llm import LocalFarmLLM
-    from src.retrieval.index import KnowledgeIndex
-    from src.tools.rag_tool import FarmRAGTool
+    from farm_agent.llm.local_llm import LocalFarmLLM
+    from farm_agent.retrieval.index import KnowledgeIndex
+    from farm_agent.tools.rag_tool import FarmRAGTool
 
     llm = LocalFarmLLM.from_env()
     if llm is None:

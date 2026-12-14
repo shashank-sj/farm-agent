@@ -1,7 +1,7 @@
 import pytest
 
-from src.retrieval.hybrid import HybridRetriever, reciprocal_rank_fusion
-from src.retrieval.index import Chunk, KnowledgeIndex
+from farm_agent.retrieval.hybrid import HybridRetriever, reciprocal_rank_fusion
+from farm_agent.retrieval.index import Chunk, KnowledgeIndex
 from tests.conftest import KeywordReranker
 
 TEXTS = [

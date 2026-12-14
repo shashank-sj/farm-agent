@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from src.agri_qa import assign_groups, clean_pairs, group_split, leakage_report, load_raw
-from src.llm.prompts import FT_SYSTEM_PROMPT, build_user_message
+from farm_agent.agri_qa import assign_groups, clean_pairs, group_split, leakage_report, load_raw
+from farm_agent.llm.prompts import FT_SYSTEM_PROMPT, build_user_message
 
 IGNORE_INDEX = -100
 

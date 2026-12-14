@@ -3,7 +3,7 @@ import types
 
 import pytest
 
-from src.tools.search_tool import FarmWebSearchTool, is_trusted_url
+from farm_agent.tools.search_tool import FarmWebSearchTool, is_trusted_url
 
 
 @pytest.mark.parametrize("url", [

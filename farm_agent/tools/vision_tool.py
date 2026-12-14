@@ -14,7 +14,7 @@ dataset. Two things the output has to be honest about:
    spray them would do real harm, so they are typed as "beneficial".
 
 This tool is not exposed to the LLM. The agent graph runs it directly on the
-uploaded file whenever an image is attached (see src/agent/graph.py), so the
+uploaded file whenever an image is attached (see farm_agent/agent/graph.py), so the
 model never chooses — or invents — a file path.
 """
 
