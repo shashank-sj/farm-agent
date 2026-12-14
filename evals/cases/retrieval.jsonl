@@ -1,0 +1,27 @@
+{"id": "aphids-mustard", "query": "how do I get rid of aphids on my mustard crop", "expect_any": ["aphid"]}
+{"id": "yellow-wheat", "query": "my wheat leaves are turning yellow, which fertilizer should I add", "expect_any": ["nitrogen", "urea"]}
+{"id": "crop-rotation", "query": "what is crop rotation and why should I do it", "expect_any": ["rotation"]}
+{"id": "compost", "query": "how to make compost at home from farm waste", "expect_any": ["compost"]}
+{"id": "drip", "query": "benefits of drip irrigation for vegetables", "expect_any": ["drip"]}
+{"id": "acidic-soil", "query": "my soil is too acidic, how can I fix it", "expect_any": ["lime", "liming", "ph"]}
+{"id": "mulching", "query": "what is mulching", "expect_any": ["mulch"]}
+{"id": "weeds-no-chemicals", "query": "how to control weeds without chemicals", "expect_any": ["weed"]}
+{"id": "late-blight", "query": "what causes late blight in potato", "expect_any": ["blight"]}
+{"id": "rice-water", "query": "how much water does rice need", "expect_any": ["water", "irrigat"]}
+{"id": "organic-farming", "query": "what is organic farming", "expect_any": ["organic"]}
+{"id": "soil-fertility", "query": "how to increase soil fertility naturally", "expect_any": ["fertility", "organic matter", "manure", "compost"]}
+{"id": "ipm", "query": "what is integrated pest management", "expect_any": ["integrated pest", "ipm"]}
+{"id": "earthworms", "query": "how do earthworms help the soil", "expect_any": ["earthworm"]}
+{"id": "sow-wheat", "query": "when should I sow wheat", "expect_any": ["sow"]}
+{"id": "grain-storage", "query": "how to store grain so insects don't spoil it", "expect_any": ["storage", "store", "stored"]}
+{"id": "nitrogen-deficiency", "query": "what are the signs of nitrogen deficiency in plants", "expect_any": ["nitrogen"]}
+{"id": "frost", "query": "how to protect crops from frost", "expect_any": ["frost"]}
+{"id": "hydroponics", "query": "what is hydroponics", "expect_any": ["hydroponic"]}
+{"id": "save-water", "query": "how can I save water on my farm", "expect_any": ["conserv", "drip", "mulch", "rainwater"]}
+{"id": "green-manure", "query": "what is green manure", "expect_any": ["green manure"]}
+{"id": "tomato-flower-drop", "query": "why are my tomato flowers falling off", "expect_any": ["flower", "blossom"]}
+{"id": "termites", "query": "how to control termites in the field", "expect_any": ["termite"]}
+{"id": "neem", "query": "what is the use of neem oil in farming", "expect_any": ["neem"]}
+{"id": "intercropping", "query": "benefits of intercropping", "expect_any": ["intercrop"]}
+{"id": "exact-pmfby", "query": "PMFBY crop insurance claim", "expect_any": ["pmfby", "fasal bima", "crop insurance"]}
+{"id": "exact-soil-health-card", "query": "Soil Health Card scheme", "expect_any": ["soil health card"]}

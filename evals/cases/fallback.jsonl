@@ -1,0 +1,3 @@
+{"id": "crop-rotation", "question": "What is crop rotation?", "contains_any": ["rotation", "different crops", "different types of crops", "sequence"]}
+{"id": "aphids", "question": "How do I control aphids on my vegetables?", "contains_any": ["aphid", "neem", "insecticid", "soap"]}
+{"id": "drip", "question": "What is drip irrigation?", "contains_any": ["drip", "water"]}

@@ -69,6 +69,12 @@ user message (+ optional photo)
 - **Bounded agent loop.** At most 6 LLM calls per question; the last call has no tools bound, so the user
   always gets an answer instead of an empty message.
 - **Bounded memory.** Only the last 6 conversation turns are replayed to the LLM.
+- **Web results only from trusted sites.** Both search backends are filtered to an allow-list of
+  government and agriculture domains before the LLM sees anything, so a random page can't inject
+  instructions or bad advice. DuckDuckGo has no domain parameter, so it is asked for extra results and filtered.
+- **Models load at start-up, not on the first question.** A background thread loads the RAG models and the
+  fallback LLM when the app starts. Otherwise the fallback (a ~1 GB download) would first load at exactly
+  the moment the hosted LLM is failing.
 
 ## Results
 
@@ -79,7 +85,8 @@ Each number comes from a script in this repo, run in the Kaggle notebooks in `no
 | Vision, held-out test (shipped `best.pt`, reproducible split, 1,393 images, 27 classes) | top-1 96.5%, macro-F1 0.959, ECE 0.020; weakest classes beetle (F1 0.76) and caterpillar (0.78) | `results/vision/test_metrics.json` |
 | Retrieval, 1,922 queries / 2,039 answers, 95% bootstrap CIs | cross-encoder re-ranking: MRR@10 0.543 → 0.570 and Recall@1 0.435 → 0.474 over dense (significant); RRF hybrid *without* re-ranking is worse than dense (MRR 0.498), so the no-re-ranker fallback is dense | `results/retrieval/retrieval_eval.md` |
 | Yield model vs lookup baseline (test years ≥ 2016) | MAE 0.96 vs 1.10 t/ha; median error 16.0% vs 20.7%; R² (log) 0.935 vs 0.893. A random split would report 0.70, which is optimistic | `outputs/yield_model/metadata.json` |
-| Test suite | 59 passed | `results/pytest.txt` |
+| Test suite | 88 passed | `results/pytest.txt` |
+| Regression evals (baseline, Kaggle CPU) | guardrails, yield, vision, retrieval (27/27), search and fallback pass; 14 documented guardrail gaps (Hindi / Marathi / Hinglish, trade names, 2 false positives). The agent suite runs in GitHub Actions | `evals/baseline.json` |
 | Fine-tune, 109 held-out questions: base → QLoRA → QLoRA + RAG (train-only index) | answer perplexity 9.97 → 6.82 → 4.94; ROUGE-L 0.134 → 0.231 → 0.313 | `results/finetune/SUMMARY.md` |
 | LLM judge (gpt-oss-120b, same 100 questions, 1–5) | correctness: base 2.74, QLoRA 2.81 (flat: fine-tuning changed style, 95 → 30 words, not knowledge), base + RAG **3.24**. Retrieval is what makes answers more correct | `results/finetune/eval_*.json` |
 | QLoRA vs LoRA vs full (same data, T4) | peak memory 6.97 / 6.82 / 8.19 GB; test perplexity 6.82 / 6.44 / 6.31. At 0.5B, QLoRA saves no memory | `results/finetune/*_train_summary.json` |
@@ -105,8 +112,46 @@ Tests: `pip install -r requirements-dev.txt && pytest` (offline — the LLM, emb
 | `notebooks/kaggle_2_finetune.ipynb` | T4 | data split, base eval, QLoRA, int8/nf4 eval, RAG eval, QLoRA vs LoRA vs full, merge + push |
 | `notebooks/kaggle_3_vision.ipynb` | T4 | reproducible split, retrain YOLOv8s-cls, held-out test metrics |
 | `notebooks/kaggle_4_judge.ipynb` | none | LLM-judge the saved answers (resumable; for when Groq's daily token limit cuts notebook 2 short) |
+| `notebooks/kaggle_5_evals.ipynb` | none | tests + lint in the CI environment, then the regression evals; records `evals/baseline.json` |
 
 Keys go in **Kaggle → Add-ons → Secrets** (`HF_TOKEN`, `GROQ_API_KEY`), never in notebook cells.
+
+## Regression evals
+
+The unit tests fake every model, so they can't notice when a model's *behaviour* changes. `evals/` is a
+fixed test set run against the real models, compared with a recorded baseline (`evals/baseline.json`).
+Behaviour can change with no commit here: Groq updates the hosted model, an ultralytics or torch release
+changes preprocessing, the Q&A dataset on the Hub is edited, a dependency bump moves predictions.
+
+| Suite | Cases | Fails when |
+|---|---|---|
+| guardrails | 33 messages, incl. Hindi / Marathi / Hinglish | any message gets the wrong category |
+| yield | 7 farm inputs | a prediction or its path (ML vs rule-based) differs from the baseline |
+| vision | 4 generated images | top-1 class changes, or a top-3 probability moves by > 0.03 |
+| retrieval | 27 farmer-style queries | under 60% find an expected keyword in the served passages, or > 2 regress vs baseline |
+| search | 4 live queries | any URL shown to the LLM is outside the trusted domains |
+| agent | 15 questions (hosted LLM) | a critical case fails (safety, refusals, prompt leaks) or the pass rate is under 80% |
+| fallback | 3 questions (fine-tuned model) | under 2 of 3 answers are on topic |
+
+Cases marked `known_gap` are documented weaknesses (e.g. the guardrail patterns are English-only). They run
+and are reported but don't fail; when one starts passing, the report says so and the marker can be removed.
+Every report lists package versions that changed since the baseline, the usual cause of drift.
+
+Where they run:
+- every deploy: guardrails, yield, vision and retrieval, against the index about to be shipped; a failure
+  blocks the deploy;
+- `.github/workflows/evals.yml`: all suites, when `src/`, `evals/`, `outputs/` or requirements change,
+  every Monday, and on demand (Actions → Regression evals → Run workflow). Needs the `GROQ_API_KEY`
+  repository secret for the agent suite (about 15 questions of Groq quota per run).
+
+```bash
+python -m evals.run                     # every suite whose requirements are met
+python -m evals.run --suites guardrails,retrieval
+python -m evals.run --update-baseline   # accept the current behaviour, then commit evals/baseline.json
+```
+
+After an intended change (a retrained model, a new embedder), re-record the baseline and commit it with the
+change, so the diff shows exactly which behaviour moved.
 
 ## Project structure
 
@@ -124,15 +169,16 @@ farm-agent/
 ├── finetune/       data.py, train.py, evaluate.py, metrics.py, merge_adapter.py
 ├── notebooks/      Kaggle notebooks
 ├── tests/          offline pytest suite
+├── evals/          regression evals against the real models: cases/*.jsonl, suites.py, run.py, baseline.json
 ├── data/knowledge_base/          # source documents for RAG
 └── outputs/farm-vision/weights/  # shipped YOLOv8 weights (Git LFS)
 ```
 
 ## Deployment
 
-Push to `main` → GitHub Actions runs tests + lint → rebuilds the RAG index → uploads to the HF Space.
-Set `HF_TOKEN` as a GitHub secret and `GROQ_API_KEY` (plus optional `TAVILY_API_KEY`, `LOCAL_LLM_MODEL`)
-as HF Space secrets. To ship the yield model, commit it after training:
+Push to `main` → GitHub Actions runs tests + lint → rebuilds the RAG index → runs the offline regression
+evals → uploads to the HF Space. Set `HF_TOKEN` (and `GROQ_API_KEY` for the evals workflow) as GitHub
+repository secrets, and `GROQ_API_KEY` (plus optional `TAVILY_API_KEY`, `LOCAL_LLM_MODEL`) as HF Space secrets. To ship the yield model, commit it after training:
 `git add -f outputs/yield_model/`.
 
 ## Environment variables

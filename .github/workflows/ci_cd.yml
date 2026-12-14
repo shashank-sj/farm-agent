@@ -9,6 +9,9 @@ on:
 env:
   HF_SPACE: shank-j/farm_agent
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Tests
@@ -37,13 +40,16 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install ruff
-      - run: ruff check src/ scripts/ finetune/ tests/ app.py --ignore E501,E402
+      - run: ruff check src/ scripts/ finetune/ evals/ tests/ app.py --ignore E501,E402
 
   deploy:
     name: Build RAG index & deploy to HuggingFace Spaces
     runs-on: ubuntu-24.04
     needs: [test, lint]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: deploy-space          # two quick pushes must not upload over each other
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
         with:
@@ -57,6 +63,10 @@ jobs:
       # The index is a build artifact: rebuilt from source documents + the Q&A
       # dataset on every deploy instead of being committed to git.
       - run: python -m scripts.build_rag_index --qa-dataset
+      # Gate: the models and the index about to be shipped must still behave like
+      # the baseline (evals/baseline.json). The live-LLM suites run in evals.yml.
+      - name: Regression evals (offline suites)
+        run: python -m evals.run --suites guardrails,yield,vision,retrieval --strict
       - name: Push to HF Spaces
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -71,7 +81,7 @@ jobs:
               repo_type="space",
               ignore_patterns=[
                   ".git*", "**/__pycache__/**", "*.pyc", ".env", "mlruns/**",
-                  "tests/**", "notebooks/**", "finetune/**", "unused/**", "results/**",
+                  "tests/**", "evals/**", "notebooks/**", "finetune/**", "unused/**", "results/**",
                   "data/finetune/**", "outputs/finetune/**", "*.png", "New folder/**",
               ],
           )

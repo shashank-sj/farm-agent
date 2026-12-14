@@ -292,6 +292,22 @@ class FarmAgent:
 
     # ── Public API ─────────────────────────────────────────────────────────────
 
+    def warm_up(self) -> None:
+        """Load the models that would otherwise load on the first question.
+
+        The fallback model matters most: without this it is first loaded (a ~1 GB
+        download, then a slow CPU load) at exactly the moment the hosted LLM is
+        failing. Once loaded, both stay in memory for the life of the process.
+        """
+        start = time.time()
+        self.rag_tool._get_retriever()
+        if self.fallback_llm is not None:
+            try:
+                self.fallback_llm._load()
+            except Exception as e:
+                logger.error(f"Fallback LLM preload failed (it will be retried on first use): {e}")
+        logger.info(f"Warm-up finished in {time.time() - start:.1f}s")
+
     def run(self, message: str, image_path: Optional[str] = None, history: Optional[list] = None) -> AgentResult:
         start = time.time()
         record = InteractionRecord.new(message, has_image=bool(image_path))

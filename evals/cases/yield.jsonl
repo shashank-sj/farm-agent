@@ -1,0 +1,7 @@
+{"id": "ml-rice-punjab-kharif", "args": {"crop_type": "Rice", "farm_area_acres": 5, "season": "Kharif", "state": "Punjab", "fertilizer_kg": 300, "pesticide_kg": 2}}
+{"id": "ml-wheat-up-rabi", "args": {"crop_type": "Wheat", "farm_area_acres": 2, "season": "Rabi", "state": "Uttar Pradesh", "fertilizer_kg": 120}}
+{"id": "ml-maize-karnataka", "args": {"crop_type": "corn", "farm_area_acres": 10, "season": "Kharif", "state": "Karnataka", "annual_rainfall_mm": 900}}
+{"id": "ml-potato-wb-rabi", "args": {"crop_type": "Potato", "farm_area_acres": 1, "season": "Rabi", "state": "West Bengal", "fertilizer_kg": 150, "pesticide_kg": 1}}
+{"id": "rule-no-state", "args": {"crop_type": "Tomato", "farm_area_acres": 1, "season": "Rabi", "soil_type": "Loamy", "irrigation_type": "Drip"}}
+{"id": "rule-unknown-state", "args": {"crop_type": "Wheat", "farm_area_acres": 3, "season": "Rabi", "state": "Atlantis", "soil_type": "Clay"}}
+{"id": "unsupported-crop", "args": {"crop_type": "Dragon fruit", "farm_area_acres": 1, "season": "Kharif"}}

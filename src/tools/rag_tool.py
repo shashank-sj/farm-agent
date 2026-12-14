@@ -2,6 +2,7 @@
 
 import logging
 import os
+import threading
 from typing import Type
 
 from langchain_core.tools import BaseTool
@@ -37,9 +38,14 @@ class FarmRAGTool:
         self.rerank_model = rerank_model
         self._retriever = None
         self.unavailable_reason = ""
+        self._load_lock = threading.Lock()   # warm-up thread vs first request
 
     def _get_retriever(self):
-        """Lazy-load on first query so app start-up isn't blocked on model downloads."""
+        """Lazy-load (app.py warms it up in the background) so start-up isn't blocked on model downloads."""
+        with self._load_lock:
+            return self._get_retriever_unlocked()
+
+    def _get_retriever_unlocked(self):
         if self._retriever is None and not self.unavailable_reason:
             try:
                 from src.retrieval.embedder import SentenceTransformerEmbedder

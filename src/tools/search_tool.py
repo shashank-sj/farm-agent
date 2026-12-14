@@ -3,6 +3,7 @@
 import logging
 import os
 from typing import Type
+from urllib.parse import urlparse
 
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
@@ -13,6 +14,20 @@ TRUSTED_DOMAINS = [
     "agricoop.nic.in", "agriwelfare.gov.in", "enam.gov.in", "farmer.gov.in",
     "pmkisan.gov.in", "pmfby.gov.in", "icar.org.in", "krishijagran.com", "agrifarming.in",
 ]
+
+# DuckDuckGo has no domain allow-list parameter, so it gets more candidates
+# (and site: hints) and is then filtered down to TRUSTED_DOMAINS like Tavily.
+DDG_OVERFETCH = 5
+
+
+def is_trusted_url(url: str) -> bool:
+    """True if the URL's host is a trusted domain or a subdomain of one."""
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in TRUSTED_DOMAINS)
+
+
+def trusted_only(results: list[dict]) -> list[dict]:
+    return [r for r in results if is_trusted_url(r.get("url") or r.get("href") or "")]
 
 # Search results are text written by strangers on the internet. Framing them
 # explicitly as data is a cheap mitigation for indirect prompt injection
@@ -30,7 +45,10 @@ class SearchInput(BaseModel):
 
 
 class FarmWebSearchTool:
-    """Tavily search restricted to agriculture domains; DuckDuckGo (ddgs) as a keyless fallback."""
+    """Web search restricted to TRUSTED_DOMAINS: Tavily if a key is set, DuckDuckGo (ddgs) otherwise.
+
+    Both backends' results are filtered by domain before the LLM sees them, so a
+    page from an untrusted site never enters the prompt, whichever backend ran."""
 
     def __init__(self, max_results: int = 3, snippet_chars: int = 400):
         self.tavily_api_key = os.getenv("TAVILY_API_KEY", "")
@@ -58,24 +76,34 @@ class FarmWebSearchTool:
             from ddgs import DDGS                       # package was renamed in 2025
         except ImportError:
             from duckduckgo_search import DDGS
-        return list(DDGS().text(query, max_results=self.max_results))
+        sites = " OR ".join(f"site:{d}" for d in TRUSTED_DOMAINS)
+        try:
+            return list(DDGS().text(f"{query} ({sites})", max_results=self.max_results * DDG_OVERFETCH))
+        except Exception as e:
+            # ddgs raises (rather than returning []) when a search finds nothing.
+            if "no results" in str(e).lower():
+                return []
+            raise
 
     def run(self, query: str) -> str:
         farm_query = f"India agriculture {query}"
         if self.tavily_api_key:
             try:
-                results = self._tavily(farm_query)
+                results = trusted_only(self._tavily(farm_query))
                 if results:
                     return self._format(results)
             except Exception as e:
                 logger.error(f"Tavily search error: {e}")
         try:
-            results = self._duckduckgo(farm_query)
+            raw = self._duckduckgo(farm_query)
+            results = trusted_only(raw)
+            if len(results) < len(raw):
+                logger.info(f"Dropped {len(raw) - len(results)} DuckDuckGo result(s) from untrusted sites")
             if results:
                 return self._format(results)
-            return "Web search returned no results for this query."
+            return "Web search found nothing on the trusted agriculture sites for this query."
         except Exception as e:
-            logger.error(f"DuckDuckGo search error: {e}")
+            logger.error(f"DuckDuckGo search error ({type(e).__name__}): {e}")
             return "Web search is unavailable right now."
 
     def as_tool(self) -> BaseTool:

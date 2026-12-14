@@ -7,6 +7,7 @@ toggled by show/hide (no server-side routing needed).
 """
 
 import os
+import threading
 import gradio as gr
 from dotenv import load_dotenv
 
@@ -24,6 +25,9 @@ def load_agent():
         raise ValueError("GROQ_API_KEY not set. Add it to your .env or HF Space secrets.")
     from src.agent import FarmAgent
     agent = FarmAgent(groq_api_key=GROQ_API_KEY)
+    # Load the RAG models and the fallback LLM now, in the background, so the UI
+    # starts immediately and no farmer's question has to wait for a model download.
+    threading.Thread(target=agent.warm_up, name="warm-up", daemon=True).start()
 
 
 try:

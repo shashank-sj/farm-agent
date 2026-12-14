@@ -15,6 +15,7 @@ Set LOCAL_LLM_MODEL to the merged model produced by finetune/merge_adapter.py
 
 import logging
 import os
+import threading
 import time
 from typing import Optional
 
@@ -30,6 +31,9 @@ class LocalFarmLLM:
         self.device = device
         self._model = None
         self._tokenizer = None
+        # app.py preloads the model in a background thread; a request that
+        # arrives mid-load waits here instead of starting a second load.
+        self._load_lock = threading.Lock()
 
     @classmethod
     def from_env(cls) -> Optional["LocalFarmLLM"]:
@@ -37,6 +41,10 @@ class LocalFarmLLM:
         return cls(model_id) if model_id else None
 
     def _load(self):
+        with self._load_lock:
+            return self._load_unlocked()
+
+    def _load_unlocked(self):
         if self._model is None:
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer

@@ -32,6 +32,15 @@ class FakeLLM:
 
 
 class FakeFallback:
+    def __init__(self, fail_load=False):
+        self.loads = 0
+        self.fail_load = fail_load
+
+    def _load(self):
+        self.loads += 1
+        if self.fail_load:
+            raise OSError("model download failed")
+
     def answer(self, question, context=""):
         return "fallback answer"
 
@@ -87,6 +96,18 @@ def test_llm_failure_uses_the_fallback_model(tmp_path):
     agent = make_agent(tmp_path, [RuntimeError("429 rate limit")], fallback_llm=FakeFallback())
     result = agent.run("how to control aphids?")
     assert result.fallback_used and result.answer.endswith("fallback answer")
+
+
+def test_warm_up_preloads_the_fallback_model(tmp_path):
+    fallback = FakeFallback()
+    make_agent(tmp_path, [], fallback_llm=fallback).warm_up()
+    assert fallback.loads == 1
+
+
+def test_warm_up_survives_a_failed_preload(tmp_path):
+    fallback = FakeFallback(fail_load=True)
+    make_agent(tmp_path, [], fallback_llm=fallback).warm_up()      # must not raise
+    assert fallback.loads == 1
 
 
 def test_llm_failure_without_fallback_raises(tmp_path):
