@@ -50,3 +50,8 @@ def test_passages_are_numbered_from_the_given_start():
     hits = [Hit(Chunk(0, "first", "a.txt")), Hit(Chunk(1, "second", "b.txt"))]
     text = format_hits(hits, start=5)
     assert "[5] (source: a.txt)\nfirst" in text and "[6] (source: b.txt)\nsecond" in text
+
+
+def test_sources_heading_follows_the_reply_language():
+    sources = [Source(1, "guide.txt")]
+    assert render_sources("[1]", sources, heading="स्रोत") == "**स्रोत**\n- [1] guide.txt"

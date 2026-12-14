@@ -13,6 +13,9 @@ import threading
 import gradio as gr
 from dotenv import load_dotenv
 
+from farm_agent.agent.graph import user_texts
+from farm_agent.agent.language import resolve_language
+
 load_dotenv()
 # Logging is configured here, at the entry point — library modules only create loggers.
 logging.basicConfig(level=logging.INFO)
@@ -66,6 +69,35 @@ def _is_rate_limit(error: Exception) -> bool:
 
 EMPTY_COMPOSER = {"text": "", "files": []}
 
+# The app's own lines, in the chat's language. A photo sent without text gets a
+# question in the language of the farmer's earlier messages, so the reply stays
+# in that language too. Romanized Hindi/Marathi chats get English.
+APP_TEXT = {
+    "en": {
+        "photo_only": "Please analyse this image and tell me what's wrong with this plant.",
+        "unavailable": "The assistant isn't available right now. Please try again later.",
+        "rate_limited": "Too many requests right now — please wait a moment and try again.",
+        "failed": "Something went wrong. Please try again.",
+    },
+    "hi": {
+        "photo_only": "कृपया इस फ़ोटो को देखकर बताइए कि इस पौधे में क्या समस्या है।",
+        "unavailable": "सहायक अभी उपलब्ध नहीं है। कृपया थोड़ी देर बाद फिर कोशिश करें।",
+        "rate_limited": "अभी बहुत सारे सवाल आ रहे हैं — कृपया थोड़ा रुककर फिर कोशिश करें।",
+        "failed": "कुछ गड़बड़ हो गई। कृपया फिर से कोशिश करें।",
+    },
+    "mr": {
+        "photo_only": "कृपया हा फोटो पाहून या रोपाला काय झाले आहे ते सांगा.",
+        "unavailable": "सहाय्यक सध्या उपलब्ध नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा.",
+        "rate_limited": "सध्या खूप प्रश्न येत आहेत — कृपया थोडे थांबून पुन्हा प्रयत्न करा.",
+        "failed": "काहीतरी चूक झाली. कृपया पुन्हा प्रयत्न करा.",
+    },
+}
+
+
+def app_text(message: str, history: list) -> dict:
+    language = resolve_language(message, user_texts(history))
+    return APP_TEXT["en"] if language.latin else APP_TEXT.get(language.code, APP_TEXT["en"])
+
 
 def _turn(history: list, message: str, answer: str) -> list:
     return history + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}]
@@ -79,8 +111,9 @@ def chat(payload: dict, history: list):
     files = payload.get("files") or []
     image_path = files[0] if files else None
 
+    text = app_text(message, history)
     if not message and image_path:
-        message = "Please analyse this image and tell me what's wrong with this plant."
+        message = text["photo_only"]
 
     if not message:
         yield history, history, EMPTY_COMPOSER
@@ -94,7 +127,7 @@ def chat(payload: dict, history: list):
     except Exception:
         # Details go to the server log only: error text can name config, paths or keys.
         logger.exception("Could not load the agent")
-        final = _turn(history, message, "The assistant isn't available right now. Please try again later.")
+        final = _turn(history, message, text["unavailable"])
         yield final, final, gr.skip()
         return
 
@@ -107,9 +140,9 @@ def chat(payload: dict, history: list):
     except Exception as e:
         logger.exception("Chat request failed")
         if _is_rate_limit(e):
-            answer = "Too many requests right now — please wait a moment and try again."
+            answer = text["rate_limited"]
         else:
-            answer = "Something went wrong. Please try again."
+            answer = text["failed"]
 
     final = _turn(history, message, answer)
     yield final, final, gr.skip()
@@ -157,6 +190,7 @@ HERO_HTML = """
   <p class="dek">
     Ask about crops, soil, pests, government schemes or market prices —
     get grounded, well-structured answers, not guesses.
+    Ask in English, हिंदी or मराठी.
   </p>
 </div>
 """
@@ -387,12 +421,13 @@ with gr.Blocks(title="Farm Assistant") as demo:
             autoscroll=True,
             layout="panel",
             buttons=["copy"],
-            placeholder="### 🌾 Farm Assistant\nAsk about crops, soil, pests, schemes or market prices.",
+            placeholder="### 🌾 Farm Assistant\nAsk about crops, soil, pests, schemes or market prices — "
+                        "in English, हिंदी or मराठी.",
             elem_classes="claude-chat",
         )
 
         msg_input = gr.MultimodalTextbox(
-            placeholder="Message Farm Assistant...",
+            placeholder="Message Farm Assistant… (English, हिंदी, मराठी)",
             show_label=False,
             sources=["upload"],
             file_types=["image"],

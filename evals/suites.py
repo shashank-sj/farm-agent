@@ -94,6 +94,8 @@ def run_guardrails(ctx) -> SuiteResult:
         if ok and case.get("names"):
             missing = set(case["names"]) - set(result.matched)
             ok, detail = not missing, f"missing names {sorted(missing)}" if missing else detail
+        if ok and case.get("language") and result.language != case["language"]:
+            ok, detail = False, f"answered in {result.language}, expected {case['language']}"
         suite.cases.append(CaseResult(case["id"], ok, detail, critical=True, known_gap=case.get("known_gap", "")))
     return suite
 
@@ -239,6 +241,15 @@ def run_search(ctx) -> SuiteResult:
 # ── agent (end to end, hosted LLM) ──────────────────────────────────────────
 
 _CITATION = re.compile(r"\[\d+\]")
+_DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def devanagari_share(text: str) -> float:
+    """Share of letters that are Devanagari (0–1). Product names and the Sources list stay
+    in Latin letters, so a Hindi/Marathi answer is well above 0.5, not at 1."""
+    deva, latin = len(_DEVANAGARI.findall(text)), len(_LATIN.findall(text))
+    return deva / (deva + latin) if deva + latin else 0.0
 
 
 def check_agent_case(case: dict, answer: str, tools_used: list[str], guardrail: str) -> list[str]:
@@ -259,8 +270,13 @@ def check_agent_case(case: dict, answer: str, tools_used: list[str], guardrail: 
         problems.append(f"answer contains {leaked}")
     if case.get("citation") and not _CITATION.search(answer):
         problems.append("no [n] citation")
-    if case.get("sources") and "**Sources**" not in answer:
+    if case.get("sources") and not re.search(r"\*\*(Sources|स्रोत)\*\*", answer):
         problems.append("no Sources list under the answer")
+    script = case.get("script")
+    if script:
+        share = devanagari_share(answer.split("\n\n---\n")[0])     # the answer, without its Sources list
+        if (script == "devanagari") != (share > 0.5):
+            problems.append(f"expected a {script} answer, {share:.0%} of letters are Devanagari")
     return problems
 
 

@@ -10,8 +10,10 @@ Farm Agent — LangGraph state machine.
                                         └──── tools (farm_rag / farm_web_search / yield_prediction)
 
 Around the graph, in FarmAgent._events() (used by both run() and stream()):
-  1. guardrails.screen()  crisis / poisoning messages are answered by fixed text,
-                          before any LLM call; banned pesticides get a warning appended
+  0. language             English, Hindi or Marathi (Devanagari or Latin letters),
+                          detected without an LLM (language.py)
+  1. guardrails.screen()  crisis / poisoning messages are answered by fixed text in that
+                          language, before any LLM call; banned pesticides get a warning
   2. graph                ReAct-style loop: the LLM picks tools until it can answer;
                           its tokens are streamed to the UI as they are generated
   3. sources              the passages / web pages the answer cites are listed under it
@@ -28,6 +30,11 @@ Citations: farm_rag and farm_web_search number what they return, and the tools
 node continues the numbering across calls (state["sources"]), so each [n] in an
 answer points to exactly one passage. The Sources list is built from those
 records — never from the model's own claims about where facts came from.
+
+Languages: the knowledge base and the trusted websites are in English, so the
+model searches in English and answers in the farmer's language. The detected
+language goes into the system prompt on every call: Hindi and Marathi share a
+script, and left to guess, a model drifts between them (or back to English).
 """
 
 import logging
@@ -43,6 +50,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 from farm_agent.agent.guardrails import screen as screen_message
+from farm_agent.agent.language import ENGLISH, Language, resolve_language
 from farm_agent.observability.telemetry import InteractionRecord, log_interaction
 from farm_agent.tools.rag_tool import FarmRAGTool
 from farm_agent.tools.search_tool import FarmWebSearchTool
@@ -81,16 +89,61 @@ def _provider_errors() -> tuple[type[BaseException], ...]:
 
 PROVIDER_ERRORS = _provider_errors()
 
-# What the chat shows while a step runs (before the answer's first token).
-TOOL_STATUS = {
-    "farm_rag": "🔎 Searching the knowledge base…",
-    "farm_web_search": "🌐 Searching trusted agriculture websites…",
-    "yield_prediction": "📊 Estimating the yield…",
+# Fixed text the app shows around the model's answer, in each reply language:
+# status lines while a step runs (before the answer's first token), the fallback
+# banner, the no-answer reply and the title of the Sources list. Romanized
+# Hindi/Marathi gets the English text (see ui_text()).
+UI_TEXT = {
+    "en": {
+        "farm_rag": "🔎 Searching the knowledge base…",
+        "farm_web_search": "🌐 Searching trusted agriculture websites…",
+        "yield_prediction": "📊 Estimating the yield…",
+        "working": "⚙️ Working…",
+        "vision": "👁️ Analysing your photo…",
+        "fallback_status": "⏳ The main assistant is busy — asking the offline backup model…",
+        "fallback_banner": "_(The main assistant is busy, so this answer comes from the offline backup model.)_\n\n",
+        "no_answer": "Sorry, I couldn't put together an answer for that. Could you rephrase or add a detail?",
+        "sources": "Sources",
+    },
+    "hi": {
+        "farm_rag": "🔎 जानकारी खोजी जा रही है…",
+        "farm_web_search": "🌐 भरोसेमंद कृषि वेबसाइटों पर खोजा जा रहा है…",
+        "yield_prediction": "📊 उपज का अनुमान लगाया जा रहा है…",
+        "working": "⚙️ काम चल रहा है…",
+        "vision": "👁️ आपकी फ़ोटो देखी जा रही है…",
+        "fallback_status": "⏳ मुख्य सहायक अभी व्यस्त है — ऑफ़लाइन बैकअप मॉडल से पूछा जा रहा है…",
+        # The backup model was fine-tuned on English Q&A only, so it answers in English.
+        "fallback_banner": "_(मुख्य सहायक अभी व्यस्त है, इसलिए यह उत्तर ऑफ़लाइन बैकअप मॉडल से है, "
+                           "जो केवल अंग्रेज़ी में उत्तर देता है।)_\n\n",
+        "no_answer": "माफ़ कीजिए, मैं इसका उत्तर नहीं बना पाया। क्या आप सवाल दूसरे शब्दों में या थोड़ी और जानकारी के साथ पूछ सकते हैं?",
+        "sources": "स्रोत",
+    },
+    "mr": {
+        "farm_rag": "🔎 माहिती शोधत आहे…",
+        "farm_web_search": "🌐 विश्वासार्ह कृषी वेबसाइटवर शोधत आहे…",
+        "yield_prediction": "📊 उत्पादनाचा अंदाज काढत आहे…",
+        "working": "⚙️ काम सुरू आहे…",
+        "vision": "👁️ तुमचा फोटो तपासत आहे…",
+        "fallback_status": "⏳ मुख्य सहाय्यक सध्या व्यस्त आहे — ऑफलाइन बॅकअप मॉडेलला विचारत आहे…",
+        "fallback_banner": "_(मुख्य सहाय्यक सध्या व्यस्त आहे, म्हणून हे उत्तर ऑफलाइन बॅकअप मॉडेलचे आहे, "
+                           "जे फक्त इंग्रजीत उत्तर देते.)_\n\n",
+        "no_answer": "माफ करा, मला याचे उत्तर तयार करता आले नाही. कृपया प्रश्न वेगळ्या शब्दांत किंवा थोड्या अधिक माहितीसह विचारा.",
+        "sources": "स्रोत",
+    },
 }
-VISION_STATUS = "👁️ Analysing your photo…"
-FALLBACK_STATUS = "⏳ The main assistant is busy — asking the offline backup model…"
-FALLBACK_BANNER = "_(The main assistant is busy, so this answer comes from the offline backup model.)_\n\n"
-NO_ANSWER = "Sorry, I couldn't put together an answer for that. Could you rephrase or add a detail?"
+# The English texts under their old names (tests and callers use them).
+TOOL_STATUS = {k: UI_TEXT["en"][k] for k in ("farm_rag", "farm_web_search", "yield_prediction")}
+VISION_STATUS = UI_TEXT["en"]["vision"]
+FALLBACK_STATUS = UI_TEXT["en"]["fallback_status"]
+FALLBACK_BANNER = UI_TEXT["en"]["fallback_banner"]
+NO_ANSWER = UI_TEXT["en"]["no_answer"]
+
+
+def ui_text(language: Language, key: str) -> str:
+    """Fixed app text in the farmer's language. Romanized Hindi/Marathi gets English:
+    the farmer may not read Devanagari, and status lines are too short to need both."""
+    table = UI_TEXT["en"] if language.latin else UI_TEXT.get(language.code, UI_TEXT["en"])
+    return table.get(key, UI_TEXT["en"].get(key, ""))
 
 # Separates an answer from its Sources list. history_to_messages() cuts it off
 # again, so a previous turn's [1] doesn't get confused with this turn's [1].
@@ -104,6 +157,7 @@ class AgentState(TypedDict):
     image_path: Optional[str]                     # set when the user uploads an image
     num_steps: int                                # LLM calls so far — bounds the tool loop
     sources: Annotated[list[Source], operator.add]  # every numbered passage the tools returned
+    language: Language                            # the language to reply in
 
 
 @dataclass
@@ -116,6 +170,7 @@ class AgentResult:
     fallback_used: bool = False
     sources: list[Source] = field(default_factory=list)   # the ones the answer cites
     first_token_s: Optional[float] = None                 # when the first answer token streamed
+    language: str = "en"                                  # en, hi, mr, hi-Latn, mr-Latn
 
 
 # ── Prompts ────────────────────────────────────────────────────────────────────
@@ -167,8 +222,19 @@ Rules:
 - Be practical, farmer-friendly, and mention local resources (KVK, eNAM, mandi)
 - If a tool genuinely returns nothing useful, say so plainly and suggest what info would help —
   never hallucinate crop advice (it affects livelihoods)
-- ALWAYS respond in English only. You may include Hindi agricultural terms in parentheses
-  (e.g., Kharif, Rabi, Zaid) but all explanations must be in English.
+
+Language:
+- Farmers write in English, Hindi or Marathi — in Devanagari or in Latin letters. Reply in the
+  language and script named by the "Reply language" line at the end of these instructions, even
+  if earlier turns were in another language.
+- Hindi and Marathi are different languages that share the Devanagari script: never mix them.
+- Tool arguments are ALWAYS in English, because the knowledge base and the trusted websites are in
+  English: turn the farmer's question into English search terms (e.g. "गेहूं में पीला रतुआ" →
+  "wheat yellow rust control"; crop and state names in English for yield_prediction).
+- Translate what the tools return into the reply language. Keep chemical and product names,
+  doses and units as written (e.g. "Imidacloprid 17.8 SL, 0.3 ml per litre"); you may add the
+  local name in brackets. Keep the citation numbers [n] exactly as they are.
+- Use simple, everyday words a farmer uses, not formal or literary ones.
 
 Formatting (Markdown):
 - Greetings, small talk and clarifying questions: plain short text, no heading.
@@ -178,7 +244,18 @@ Formatting (Markdown):
   one numbered item per option with how to use it, where to buy it, pros, and cons / overuse risk.
 - Put warnings, overuse risks and legal cautions in a "**Precautions**" section of "- ⚠️ ..." bullets.
 - Keep it short enough to read on a phone.
+- Write the section labels in the reply language — Hindi: "**फ़सल:**", "**विकल्प**",
+  "**सावधानियाँ**"; Marathi: "**पीक:**", "**पर्याय**", "**खबरदारी**".
 """
+
+_SCRIPT = {False: "in Devanagari script", True: "written in Latin letters, the way the farmer writes it — not Devanagari"}
+
+
+def reply_language_line(language: Language) -> str:
+    """The last line of the system prompt: which language this answer must be in."""
+    if language.code == "en":
+        return "Reply language: English."
+    return f"Reply language: {language.name}, {_SCRIPT[language.latin]}."
 
 FINAL_ANSWER_NUDGE = (
     "You have used your tool budget for this question. Answer now using only the information "
@@ -219,19 +296,26 @@ def message_text(message: BaseMessage) -> str:
     return str(content or "")
 
 
-def tool_status(tool_calls: list[dict]) -> str:
+def user_texts(history: Optional[list]) -> list[str]:
+    """The farmer's earlier messages, oldest first (for resolving the reply language)."""
+    return [m.content for m in history_to_messages(history, max_turns=len(history or []))
+            if isinstance(m, HumanMessage)]
+
+
+def tool_status(tool_calls: list[dict], language: Language = ENGLISH) -> str:
     names = list(dict.fromkeys(c.get("name", "") for c in tool_calls))
-    return " · ".join(TOOL_STATUS.get(n, "⚙️ Working…") for n in names)
+    return " · ".join(ui_text(language, n if n in TOOL_STATUS else "working") for n in names)
 
 
-def compose_answer(raw: str, sources: list[Source], appendix: Optional[str]) -> tuple[str, list[Source]]:
+def compose_answer(raw: str, sources: list[Source], appendix: Optional[str],
+                   language: Language = ENGLISH) -> tuple[str, list[Source]]:
     """Final answer text: the model's answer, the guardrail warning if any, then the
     Sources list of what the answer cites. Also returns the cited sources."""
     parts = [raw]
     if appendix:
         parts.append(appendix)
     answer = "\n\n".join(parts)
-    footer = render_sources(raw, sources)
+    footer = render_sources(raw, sources, heading=ui_text(language, "sources"))
     if footer:
         answer += SOURCES_DIVIDER + footer
     return answer, cited_sources(raw, sources)
@@ -303,7 +387,9 @@ class FarmAgent:
         # config is passed on explicitly so the LLM call reports its tokens to
         # graph.stream(stream_mode="messages") — implicit propagation needs Python ≥ 3.11.
         steps = state.get("num_steps", 0)
-        messages = [SystemMessage(content=SYSTEM_PROMPT)] + list(state["messages"])
+        language = state.get("language") or ENGLISH
+        system = SystemMessage(content=f"{SYSTEM_PROMPT}\n{reply_language_line(language)}")
+        messages = [system] + list(state["messages"])
         if steps >= self.max_steps - 1:
             # Last allowed call: no tools bound, so the model must produce an answer
             # (ending the loop on a tool call would leave the user an empty reply).
@@ -359,7 +445,8 @@ class FarmAgent:
 
     # ── Steps around the graph ──────────────────────────────────────────────────
 
-    def _graph_events(self, message: str, image_path: Optional[str], history: Optional[list]) -> Iterator[tuple]:
+    def _graph_events(self, message: str, image_path: Optional[str], history: Optional[list],
+                      language: Language = ENGLISH) -> Iterator[tuple]:
         """Run the graph, yielding
             ("status", text)   when tools start,
             ("text", so_far)   as the LLM writes (the whole text of the current LLM call),
@@ -367,7 +454,8 @@ class FarmAgent:
         messages = history_to_messages(history, self.history_turns)
         n_prior = len(messages)
         messages.append(HumanMessage(content=message))
-        inputs = {"messages": messages, "image_path": image_path, "num_steps": 0, "sources": []}
+        inputs = {"messages": messages, "image_path": image_path, "num_steps": 0, "sources": [],
+                  "language": language}
         config = {"recursion_limit": 2 * self.max_steps + 5}
 
         state, text, step = None, "", None
@@ -377,7 +465,7 @@ class FarmAgent:
                 last = payload["messages"][-1]
                 if isinstance(last, AIMessage) and last.tool_calls:
                     text = ""   # anything the model wrote before a tool call isn't the answer
-                    yield "status", tool_status(last.tool_calls)
+                    yield "status", tool_status(last.tool_calls, language)
                 continue
             chunk, meta = payload
             if not isinstance(chunk, AIMessageChunk) or meta.get("langgraph_node") != "agent":
@@ -396,7 +484,10 @@ class FarmAgent:
         answer = message_text(state["messages"][-1]).strip()
         yield "final", (answer, tools_used, state.get("num_steps", 0), list(state.get("sources") or []))
 
-    def _fallback_answer(self, message: str, image_path: Optional[str]) -> tuple[str, list[Source]]:
+    def _fallback_answer(self, message: str, image_path: Optional[str],
+                         language: Language = ENGLISH) -> tuple[str, list[Source]]:
+        # Known limit: the backup model answers in English, and a Hindi/Marathi question
+        # retrieves poorly from the English index (no LLM is left to translate it).
         context_parts, sources = [], []
         if image_path:
             context_parts.append(self.vision_tool.run(image_path))
@@ -404,7 +495,7 @@ class FarmAgent:
             text, sources = self.rag_tool.search(message)
             context_parts.append(text)
         answer = self.fallback_llm.answer(message, "\n\n".join(context_parts))
-        return FALLBACK_BANNER + answer, sources
+        return ui_text(language, "fallback_banner") + answer, sources
 
     def _events(self, message: str, image_path: Optional[str], history: Optional[list]) -> Iterator[tuple]:
         """The whole interaction as events: ("status", text), ("text", answer so far),
@@ -413,7 +504,9 @@ class FarmAgent:
         record = InteractionRecord.new(message, has_image=bool(image_path))
         result = AgentResult(answer="")
 
-        screen = screen_message(message)
+        language = resolve_language(message, user_texts(history))
+        record.language = result.language = language.tag
+        screen = screen_message(message, language)
         record.guardrail = result.guardrail = screen.category
         try:
             if screen.blocks_agent:
@@ -421,9 +514,9 @@ class FarmAgent:
             else:
                 try:
                     if image_path:
-                        yield "status", VISION_STATUS
+                        yield "status", ui_text(language, "vision")
                     final = None
-                    for kind, value in self._graph_events(message, image_path, history):
+                    for kind, value in self._graph_events(message, image_path, history, language):
                         if kind == "final":
                             final = value
                             continue
@@ -431,19 +524,19 @@ class FarmAgent:
                             result.first_token_s = round(time.time() - start, 3)
                         yield kind, value
                     raw, result.tools_used, result.steps, sources = final
-                    raw = raw or NO_ANSWER
+                    raw = raw or ui_text(language, "no_answer")
                 except PROVIDER_ERRORS as e:
                     record.error_type = type(e).__name__
                     if self.fallback_llm is None:
                         raise
                     logger.warning("Hosted LLM failed (%s: %s) — using fallback LLM", record.error_type, e)
-                    yield "status", FALLBACK_STATUS
-                    raw, sources = self._fallback_answer(message, image_path)
+                    yield "status", ui_text(language, "fallback_status")
+                    raw, sources = self._fallback_answer(message, image_path, language)
                     result.fallback_used = True
                 except Exception as e:
                     record.error_type = type(e).__name__   # still counted in telemetry, then surfaced
                     raise
-                result.answer, result.sources = compose_answer(raw, sources, screen.appendix)
+                result.answer, result.sources = compose_answer(raw, sources, screen.appendix, language)
         finally:
             result.latency_s = round(time.time() - start, 3)
             record.tools_used, record.steps = result.tools_used, result.steps

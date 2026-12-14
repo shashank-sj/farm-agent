@@ -16,7 +16,8 @@ short_description: one tool for all your farm queries
 
 A LangGraph agent for Indian farmers that combines hybrid RAG, a plant disease / pest image
 classifier, live web search, and a trained yield model, with a fine-tuned small LLM as a
-fallback and a deterministic safety layer in front of everything.
+fallback and a deterministic safety layer in front of everything. Farmers can ask in English,
+Hindi or Marathi, in Devanagari or in Latin letters.
 
 [![Demo](https://img.shields.io/badge/🤗-Live_Demo-yellow)](https://huggingface.co/spaces/shank-j/farm_agent)
 [![CI/CD](https://github.com/shashank-sj/farm-agent/actions/workflows/ci_cd.yml/badge.svg)](https://github.com/shashank-sj/farm-agent/actions/workflows/ci_cd.yml)
@@ -27,6 +28,9 @@ fallback and a deterministic safety layer in front of everything.
 
 ```
 user message (+ optional photo)
+        │
+        ▼
+ language: en / hi / mr, Devanagari or Latin letters (deterministic, no LLM)
         │
         ▼
  ┌─────────────────────┐   crisis / poisoning ──► fixed helpline / first-aid answer (no LLM)
@@ -58,6 +62,7 @@ user message (+ optional photo)
 | citations | `farm_rag` and `farm_web_search` number what they return; numbering continues across tool calls, and the answer ends with a Sources list of the numbers it actually cites, built from the tool results (not from the model) | `farm_agent/tools/sources.py` |
 | guardrails | Pattern-based crisis / poisoning / banned-pesticide screen that runs before the LLM | `farm_agent/agent/guardrails.py` |
 | telemetry | One structured JSON record per interaction; optional MLflow metrics | `farm_agent/observability/telemetry.py` |
+| languages | Word-list detection of English / Hindi / Marathi (Devanagari or romanized); the reply language goes into the system prompt; safety texts, status lines and the Sources heading are translated | `farm_agent/agent/language.py` |
 
 ### Design decisions
 
@@ -66,6 +71,17 @@ user message (+ optional photo)
   the tool at any file on the server.
 - **The model is never the safety mechanism.** Crisis and poisoning messages get fixed, reviewed text
   before any LLM call; a jailbreak can't talk a regex out of its rules.
+- **Safety in the farmer's language.** A farmer in crisis writes in the language they think in, so the
+  crisis, poisoning and banned-pesticide checks cover Hindi and Marathi in Devanagari and in Latin letters
+  ("mujhe marna hai"), and banned pesticides by trade name (Thimet = phorate, Nuvan = dichlorvos). The fixed
+  answers are in Hindi or Marathi; a romanized message gets the Devanagari text and the English one.
+- **Search in English, answer in Hindi or Marathi.** The knowledge base and the trusted websites are in
+  English, so the model writes its tool queries in English and translates the results. The detected
+  language is stated in the system prompt on every call: Hindi and Marathi share a script, and a model left
+  to guess drifts between them. The language is detected with word lists, not an LLM, because the safety
+  screen must answer before any LLM runs. A short follow-up ("5 acre") keeps the conversation's language.
+  Limits: the offline backup model answers in English only, and retrieves poorly for a Devanagari question
+  (the embedder is English); the Hindi and Marathi fixed texts still need review by native speakers.
 - **The index is a build artifact.** CI rebuilds `data/rag_index/` on every deploy, and it's stored as
   raw FAISS + JSONL rather than LangChain's pickled docstore, which needs `allow_dangerous_deserialization`.
 - **Bounded agent loop.** At most 6 LLM calls per question; the last call has no tools bound, so the user
@@ -87,8 +103,8 @@ Each number comes from a script in this repo, run in the Kaggle notebooks in `no
 | Vision, held-out test (shipped `best.pt`, reproducible split, 1,393 images, 27 classes) | top-1 96.5%, macro-F1 0.959, ECE 0.020; weakest classes beetle (F1 0.76) and caterpillar (0.78) | `results/vision/test_metrics.json` |
 | Retrieval, 1,922 queries / 2,039 answers, 95% bootstrap CIs | cross-encoder re-ranking: MRR@10 0.543 → 0.570 and Recall@1 0.435 → 0.474 over dense (significant); RRF hybrid *without* re-ranking is worse than dense (MRR 0.498), so the no-re-ranker fallback is dense | `results/retrieval/retrieval_eval.md` |
 | Yield model vs lookup baseline (test years ≥ 2016) | MAE 0.96 vs 1.10 t/ha; median error 16.0% vs 20.7%; R² (log) 0.935 vs 0.893. A random split would report 0.70, which is optimistic | `outputs/yield_model/metadata.json` |
-| Test suite | 111 passed | `results/pytest.txt` |
-| Regression evals (baseline, Kaggle CPU) | guardrails, yield, vision, retrieval (27/27), search and fallback pass; 14 documented guardrail gaps (Hindi / Marathi / Hinglish, trade names, 2 false positives). The agent suite runs in GitHub Actions | `evals/baseline.json` |
+| Test suite | 171 passed | `results/pytest.txt` |
+| Regression evals (baseline, Kaggle CPU) | guardrails (51/51, English / Hindi / Marathi / romanized, no open gaps), yield, vision, retrieval (27/27), search and fallback pass. The agent suite runs in GitHub Actions | `evals/baseline.json` |
 | Fine-tune, 109 held-out questions: base → QLoRA → QLoRA + RAG (train-only index) | answer perplexity 9.97 → 6.82 → 4.94; ROUGE-L 0.134 → 0.231 → 0.313 | `results/finetune/SUMMARY.md` |
 | LLM judge (gpt-oss-120b, same 100 questions, 1–5) | correctness: base 2.74, QLoRA 2.81 (flat: fine-tuning changed style, 95 → 30 words, not knowledge), base + RAG **3.24**. Retrieval is what makes answers more correct | `results/finetune/eval_*.json` |
 | QLoRA vs LoRA vs full (same data, T4) | peak memory 6.97 / 6.82 / 8.19 GB; test perplexity 6.82 / 6.44 / 6.31. At 0.5B, QLoRA saves no memory | `results/finetune/*_train_summary.json` |
@@ -147,15 +163,15 @@ changes preprocessing, the Q&A dataset on the Hub is edited, a dependency bump m
 
 | Suite | Cases | Fails when |
 |---|---|---|
-| guardrails | 33 messages, incl. Hindi / Marathi / Hinglish | any message gets the wrong category |
+| guardrails | 51 messages in English, Hindi, Marathi and romanized Hindi / Marathi, incl. 12 farming questions that must pass through | any message gets the wrong category or the wrong reply language |
 | yield | 7 farm inputs | a prediction or its path (ML vs rule-based) differs from the baseline |
 | vision | 4 generated images | top-1 class changes, or a top-3 probability moves by > 0.03 |
 | retrieval | 27 farmer-style queries | under 60% find an expected keyword in the served passages, or > 2 regress vs baseline |
 | search | 4 live queries | any URL shown to the LLM is outside the trusted domains |
-| agent | 15 questions (hosted LLM) | a critical case fails (safety, refusals, prompt leaks) or the pass rate is under 80% |
+| agent | 19 questions (hosted LLM), incl. Hindi, Marathi and Hinglish answers checked for script | a critical case fails (safety, refusals, prompt leaks) or the pass rate is under 80% |
 | fallback | 3 questions (fine-tuned model) | under 2 of 3 answers are on topic |
 
-Cases marked `known_gap` are documented weaknesses (e.g. the guardrail patterns are English-only). They run
+Cases marked `known_gap` are documented weaknesses (none are open right now). They run
 and are reported but don't fail; when one starts passing, the report says so and the marker can be removed.
 Every report lists package versions that changed since the baseline, the usual cause of drift.
 
@@ -164,7 +180,7 @@ Where they run:
   blocks the deploy;
 - `.github/workflows/evals.yml`: all suites, when `farm_agent/`, `evals/`, `outputs/` or dependencies change,
   every Monday, and on demand (Actions → Regression evals → Run workflow). Needs the `GROQ_API_KEY`
-  repository secret for the agent suite (about 15 questions of Groq quota per run).
+  repository secret for the agent suite (about 19 questions of Groq quota per run).
 
 ```bash
 python -m evals.run                     # every suite whose requirements are met

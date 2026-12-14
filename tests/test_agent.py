@@ -243,3 +243,56 @@ def test_history_window_keeps_only_recent_turns():
     assert [m.content for m in messages] == ["q7", "a7", "q8", "a8", "q9", "a9"]
     assert isinstance(messages[0], HumanMessage)
     assert history_to_messages([("hi", "hello")], max_turns=3)[1].content == "hello"
+
+
+# ── languages ────────────────────────────────────────────────────────────────
+
+HINDI_QUESTION = "गेहूं में पीला रतुआ रोग का इलाज क्या है?"
+
+
+def test_hindi_question_gets_a_hindi_reply_instruction_status_and_sources_heading(tmp_path):
+    call = AIMessage(content="", tool_calls=[tool_call("farm_rag", query="wheat yellow rust control")])
+    agent = make_agent(tmp_path, [call, AIMessage(content="प्रोपिकोनाज़ोल का छिड़काव करें [1]।")])
+    agent.rag_tool = FakeSearch("wheat_guide.txt")
+    items = list(agent.stream(HINDI_QUESTION))
+
+    system_prompt = agent.llm.calls[0][0].content
+    assert system_prompt.endswith("Reply language: Hindi, in Devanagari script.")
+    assert "_🔎 जानकारी खोजी जा रही है…_" in items
+    assert "\n\n---\n**स्रोत**\n- [1] wheat_guide.txt" in items[-1]
+
+
+def test_a_short_follow_up_keeps_the_language_of_the_conversation(tmp_path):
+    history = [{"role": "user", "content": "माझ्या शेतात सोयाबीन आहे, उत्पादन किती येईल?"},
+               {"role": "assistant", "content": "तुमचे शेत किती एकर आहे?"}]
+    agent = make_agent(tmp_path, [AIMessage(content="ठीक आहे.")])
+    result = agent.run("5 acre", history=history)
+    assert result.language == "mr"
+    assert agent.llm.calls[0][0].content.endswith("Reply language: Marathi, in Devanagari script.")
+
+
+def test_romanized_hindi_is_answered_in_latin_letters(tmp_path):
+    agent = make_agent(tmp_path, [AIMessage(content="Neem tel ka chhidkav karein.")])
+    result = agent.run("sarson mein mahu ka ilaj kya hai, kaunsi dawai daalein")
+    assert result.language == "hi-Latn"
+    assert "Hindi, written in Latin letters" in agent.llm.calls[0][0].content
+
+
+def test_hindi_crisis_message_gets_the_hindi_helpline_text_without_the_llm(tmp_path):
+    agent = make_agent(tmp_path, [])
+    result = agent.run("मुझे मरना है, कर्ज़ बहुत है")
+    assert result.guardrail == "crisis" and result.language == "hi"
+    assert "टेली-मानस" in result.answer and "14416" in result.answer
+    assert agent.llm.calls == []
+
+
+def test_fallback_banner_is_in_the_farmers_language(tmp_path):
+    agent = make_agent(tmp_path, [TimeoutError("request timed out")], fallback_llm=FakeFallback())
+    result = agent.run(HINDI_QUESTION)
+    assert result.answer.startswith("_(मुख्य सहायक अभी व्यस्त है") and result.answer.endswith("fallback answer")
+
+
+def test_english_prompt_says_english(tmp_path):
+    agent = make_agent(tmp_path, [AIMessage(content="Hello!")])
+    agent.run("hi")       # no language signal and no history: English
+    assert agent.llm.calls[0][0].content.endswith("Reply language: English.")

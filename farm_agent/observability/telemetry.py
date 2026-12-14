@@ -38,6 +38,7 @@ class InteractionRecord:
     error_type: Optional[str] = None
     first_token_s: Optional[float] = None   # time until the answer started streaming
     sources_cited: int = 0
+    language: str = "en"                    # en, hi, mr, hi-Latn, mr-Latn
     timestamp: str = ""
 
     @classmethod
@@ -75,6 +76,8 @@ class _MlflowSink:
                 metrics["first_token_s"] = rec.first_token_s
             for tool in ("farm_rag", "farm_vision", "farm_web_search", "yield_prediction"):
                 metrics[f"tool_{tool}"] = float(tool in rec.tools_used)
+            for code in ("hi", "mr"):      # share of questions in each language (romanized included)
+                metrics[f"lang_{code}"] = float(rec.language.split("-")[0] == code)
             self.mlflow.log_metrics(metrics, step=self.step)
             self.step += 1
 

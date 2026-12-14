@@ -64,8 +64,9 @@ def cited_sources(answer: str, sources: list[Source]) -> list[Source]:
     return [by_n[n] for n in cited_numbers(answer) if n in by_n]
 
 
-def render_sources(answer: str, sources: list[Source]) -> str:
+def render_sources(answer: str, sources: list[Source], heading: str = "Sources") -> str:
     """A Markdown "Sources" list of the sources the answer cites ("" if none).
+    `heading` is the list's title in the reply language ("स्रोत" in Hindi and Marathi).
 
     Passages from the same place share one line: "[1] [3] wheat_guide.txt".
     """
@@ -75,6 +76,6 @@ def render_sources(answer: str, sources: list[Source]) -> str:
     groups: dict[str, list[int]] = {}
     for source in cited:
         groups.setdefault(_label(source), []).append(source.n)
-    lines = ["**Sources**"]
+    lines = [f"**{heading}**"]
     lines += [f"- {' '.join(f'[{n}]' for n in sorted(numbers))} {label}" for label, numbers in groups.items()]
     return "\n".join(lines)
