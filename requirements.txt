@@ -8,6 +8,8 @@ python-dotenv
 # Retrieval (local embeddings + re-ranker, no API key)
 faiss-cpu
 sentence-transformers>=3.0
+# Used directly by the fallback LLM (src/llm/local_llm.py), not only through sentence-transformers.
+transformers
 numpy
 
 # Vision

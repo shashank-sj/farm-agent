@@ -23,6 +23,8 @@ Choices worth defending:
 
 Usage:
     python -m scripts.train_yield_model --csv /path/to/crop_yield.csv --out outputs/yield_model
+    # add typical fertilizer/pesticide amounts to an already trained model's metadata:
+    python -m scripts.train_yield_model --csv /path/to/crop_yield.csv --out outputs/yield_model --add-input-medians
 """
 
 import argparse
@@ -112,13 +114,52 @@ def lookup_baseline(train: pd.DataFrame, test: pd.DataFrame) -> np.ndarray:
     return np.asarray(preds)
 
 
+def input_medians(df: pd.DataFrame, recent_from_year: int = TEST_FROM_YEAR) -> dict:
+    """Typical fertilizer / pesticide per hectare, for farmers who don't know theirs
+    (src/tools/yield_tool.py). Per-hectare fertilizer rises with the year in this
+    data, so "typical" is taken from recent seasons; a crop/state pair with no
+    recent rows falls back to its all-years median."""
+    recent = df[df["Crop_Year"] >= recent_from_year]
+    out = {}
+    for feature in ("fertilizer_per_ha", "pesticide_per_ha"):
+        by_pair, by_crop = {}, {}
+        for frame in (df, recent):          # recent overwrites all-years where it has data
+            for (crop, state), v in frame.groupby(["Crop", "State"])[feature].median().items():
+                by_pair[f"{crop}|{state}"] = round(float(v), 3)
+            for crop, v in frame.groupby("Crop")[feature].median().items():
+                by_crop[crop] = round(float(v), 3)
+        source = recent if len(recent) else df
+        out[feature] = {
+            "by_crop_state": by_pair,
+            "by_crop": by_crop,
+            "global": round(float(source[feature].median()), 3),
+            "recent_from_year": recent_from_year,
+        }
+    return out
+
+
+def add_input_medians(csv_path: str, out: Path) -> None:
+    """Add input_medians to an existing metadata.json without retraining the model."""
+    meta_file = out / "metadata.json"
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    meta["input_medians"] = input_medians(load_and_prepare(csv_path))
+    meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    print(f"added input_medians to {meta_file} (model file unchanged)")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", required=True)
     ap.add_argument("--out", default="outputs/yield_model")
+    ap.add_argument("--add-input-medians", action="store_true",
+                    help="only add input_medians to the existing metadata.json; don't retrain")
     args = ap.parse_args(argv)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+
+    if args.add_input_medians:
+        add_input_medians(args.csv, out)
+        return
 
     df = load_and_prepare(args.csv)
     print(f"corr(fertilizer_per_ha, year) = {df['fertilizer_per_ha'].corr(df['Crop_Year']):.3f}  "
@@ -161,6 +202,7 @@ def main(argv=None):
         "categories": {c: sorted(df[c].unique().tolist()) for c in CATEGORICAL},
         "state_rainfall_median": df.groupby("State")["Annual_Rainfall"].median().round(1).to_dict(),
         "global_rainfall_median": round(float(df["Annual_Rainfall"].median()), 1),
+        "input_medians": input_medians(df),
         "target": "log1p(yield, tonnes/hectare)",
         "split": f"time-based: train < {TEST_FROM_YEAR}, test >= {TEST_FROM_YEAR}",
         "n_rows": int(len(df)),

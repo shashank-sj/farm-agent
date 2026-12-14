@@ -194,7 +194,7 @@ def run_retrieval(ctx) -> SuiteResult:
     if not KnowledgeIndex.exists(ctx.index):
         raise Skip(f"no index at {ctx.index} (run scripts/build_rag_index.py --qa-dataset)")
     rag = FarmRAGTool(index_path=ctx.index)        # same settings the app serves with
-    retriever = rag._get_retriever()
+    retriever = rag.get_retriever()
     if retriever is None:
         raise Skip(f"retriever unavailable: {rag.unavailable_reason}")
     suite = SuiteResult("retrieval")

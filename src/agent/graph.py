@@ -43,10 +43,36 @@ from src.tools.search_tool import FarmWebSearchTool
 from src.tools.vision_tool import FarmVisionTool
 from src.tools.yield_tool import YieldPredictionTool
 
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("farm-agent")
 
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+DEFAULT_LLM_TIMEOUT_S = 30.0
+
+
+def _provider_errors() -> tuple[type[BaseException], ...]:
+    """Exceptions that mean "the hosted LLM couldn't answer": rate limits, timeouts,
+    outages, connection drops, and request rejections such as Groq's tool_use_failed.
+
+    Only these switch to the fallback model. Anything else (a TypeError in our own
+    code, a bad graph state) is a bug: it must surface, not be quietly answered by
+    the backup model under a "the assistant is busy" banner."""
+    errors: list[type[BaseException]] = [TimeoutError, ConnectionError]
+    try:
+        import groq
+
+        errors.append(groq.APIError)        # base of status errors (4xx/5xx) and connection/timeout errors
+    except ImportError:
+        pass
+    try:
+        import httpx
+
+        errors.append(httpx.TransportError)  # network failures that escape the SDK's own wrapping
+    except ImportError:
+        pass
+    return tuple(errors)
+
+
+PROVIDER_ERRORS = _provider_errors()
 
 
 # ── Agent State ────────────────────────────────────────────────────────────────
@@ -105,7 +131,11 @@ Rules:
   If it found a beneficial organism (bees, earthworms, wasps), tell the farmer not to spray it.
 - For legal/market/price questions → farm_web_search
 - For cultivation/soil/pest/disease questions → farm_rag
-- For yield questions → yield_prediction (ask for crop, area in acres and season if missing)
+- For yield questions → yield_prediction (ask for crop, area in acres and season if missing).
+  If yield_prediction answers MISSING INPUTS, ask the farmer how much fertilizer/pesticide they use.
+  If they then say they don't know, call yield_prediction again with assume_typical_inputs=true and
+  clearly tell the farmer the estimate assumes typical amounts for their crop and state.
+  Whenever a yield result lists assumed values, say so in your answer.
 - When you use knowledge-base passages, cite them like [1], [2].
 - Be practical, farmer-friendly, and mention local resources (KVK, eNAM, mandi)
 - If a tool genuinely returns nothing useful, say so plainly and suggest what info would help —
@@ -130,6 +160,8 @@ never shorten it into a vague stub like "unable to find information."
 - "precautions" holds warnings, overuse risks, or legal cautions mentioned in the answer.
 - "sources" names where the info came from if stated (e.g. knowledge base, web search, KVK).
   Keep citation markers like [1] in the text where they appear.
+- If the answer says an estimate rests on assumed values (e.g. typical fertilizer amounts the
+  farmer didn't know), keep that statement in "summary" — never drop it.
 "summary" must preserve the full substance and tone of the original answer — including any
 clarifying question it asks — not compress it into a shorter, less helpful restatement."""
 
@@ -189,8 +221,11 @@ class FarmAgent:
             from langchain_groq import ChatGroq
 
             model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
-            logger.info(f"Using Groq {model} as agent LLM")
-            llm = ChatGroq(model=model, api_key=groq_api_key, temperature=0.2, max_retries=2)
+            timeout = float(os.getenv("GROQ_TIMEOUT_S") or DEFAULT_LLM_TIMEOUT_S)   # empty value in .env → default
+            logger.info("Using Groq %s as agent LLM (timeout %.0fs)", model, timeout)
+            # Without a timeout a hung request holds a worker indefinitely; with one,
+            # it raises a timeout error and the fallback model answers instead.
+            llm = ChatGroq(model=model, api_key=groq_api_key, temperature=0.2, max_retries=2, timeout=timeout)
         self.llm = llm
 
         if fallback_llm == "env":
@@ -285,7 +320,7 @@ class FarmAgent:
         context_parts = []
         if image_path:
             context_parts.append(self.vision_tool.run(image_path))
-        if self.rag_tool._get_retriever() is not None:
+        if self.rag_tool.is_available():
             context_parts.append(self.rag_tool.run(message))
         answer = self.fallback_llm.answer(message, "\n\n".join(context_parts))
         return "_(The main assistant is busy, so this answer comes from the offline backup model.)_\n\n" + answer
@@ -300,13 +335,14 @@ class FarmAgent:
         failing. Once loaded, both stay in memory for the life of the process.
         """
         start = time.time()
-        self.rag_tool._get_retriever()
+        self.rag_tool.warm_up()
+        self.vision_tool.warm_up()
         if self.fallback_llm is not None:
             try:
-                self.fallback_llm._load()
+                self.fallback_llm.load()
             except Exception as e:
-                logger.error(f"Fallback LLM preload failed (it will be retried on first use): {e}")
-        logger.info(f"Warm-up finished in {time.time() - start:.1f}s")
+                logger.error("Fallback LLM preload failed (it will be retried on first use): %s", e)
+        logger.info("Warm-up finished in %.1fs", time.time() - start)
 
     def run(self, message: str, image_path: Optional[str] = None, history: Optional[list] = None) -> AgentResult:
         start = time.time()
@@ -324,13 +360,16 @@ class FarmAgent:
                     if not raw:
                         raw = "Sorry, I couldn't put together an answer for that. Could you rephrase or add a detail?"
                     result.answer = self._structure_answer(message, raw) if result.tools_used else raw
-                except Exception as e:
+                except PROVIDER_ERRORS as e:
                     record.error_type = type(e).__name__
                     if self.fallback_llm is None:
                         raise
-                    logger.warning(f"Agent failed ({record.error_type}: {e}) — using fallback LLM")
+                    logger.warning("Hosted LLM failed (%s: %s) — using fallback LLM", record.error_type, e)
                     result.answer = self._fallback_answer(message, image_path)
                     result.fallback_used = True
+                except Exception as e:
+                    record.error_type = type(e).__name__   # still counted in telemetry, then surfaced
+                    raise
                 if screen.appendix:
                     result.answer = f"{result.answer}\n\n{screen.appendix}"
         finally:

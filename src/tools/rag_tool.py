@@ -40,7 +40,7 @@ class FarmRAGTool:
         self.unavailable_reason = ""
         self._load_lock = threading.Lock()   # warm-up thread vs first request
 
-    def _get_retriever(self):
+    def get_retriever(self):
         """Lazy-load (app.py warms it up in the background) so start-up isn't blocked on model downloads."""
         with self._load_lock:
             return self._get_retriever_unlocked()
@@ -69,8 +69,15 @@ class FarmRAGTool:
                 logger.error(f"RAG init error: {e}")
         return self._retriever
 
+    def warm_up(self) -> bool:
+        """Load the index and models now instead of on the first question."""
+        return self.get_retriever() is not None
+
+    def is_available(self) -> bool:
+        return self.get_retriever() is not None
+
     def run(self, query: str) -> str:
-        retriever = self._get_retriever()
+        retriever = self.get_retriever()
         if retriever is None:
             return "Knowledge base not available right now. Answer only if another tool can help; otherwise say so."
         try:

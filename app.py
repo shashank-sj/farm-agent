@@ -6,34 +6,60 @@ Two screens in one Blocks app: a portal-style welcome screen and a chat screen,
 toggled by show/hide (no server-side routing needed).
 """
 
+import logging
 import os
 import threading
+
 import gradio as gr
 from dotenv import load_dotenv
 
 load_dotenv()
+# Logging is configured here, at the entry point — library modules only create loggers.
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("farm-app")
+
+# Requests handled at the same time. Each one mostly waits on the Groq API, so
+# a few in parallel keep the Space responsive; the tools lock their own models.
+CONCURRENCY_LIMIT = int(os.getenv("FARM_CONCURRENCY") or 4)
 
 # ── Load Agent ─────────────────────────────────────────────────────────────────
+# Not loaded at import time: importing app.py (tests, `gradio app.py` reload mode)
+# must not read secrets, download models or call the network. __main__ loads it at
+# start-up; otherwise the first chat message does.
 
 agent = None
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+_agent_load_failed = False
+_agent_lock = threading.Lock()
 
 
 def load_agent():
-    global agent
-    if not GROQ_API_KEY:
-        raise ValueError("GROQ_API_KEY not set. Add it to your .env or HF Space secrets.")
-    from src.agent import FarmAgent
-    agent = FarmAgent(groq_api_key=GROQ_API_KEY)
+    """Create the agent once (thread-safe) and warm its models up in the background."""
+    global agent, _agent_load_failed
+    with _agent_lock:
+        if agent is not None:
+            return agent
+        try:
+            groq_api_key = os.getenv("GROQ_API_KEY", "")
+            if not groq_api_key:
+                raise ValueError("GROQ_API_KEY not set. Add it to your .env or HF Space secrets.")
+            from src.agent import FarmAgent
+            agent = FarmAgent(groq_api_key=groq_api_key)
+        except Exception:
+            _agent_load_failed = True
+            raise
+        _agent_load_failed = False
     # Load the RAG models and the fallback LLM now, in the background, so the UI
     # starts immediately and no farmer's question has to wait for a model download.
     threading.Thread(target=agent.warm_up, name="warm-up", daemon=True).start()
+    return agent
 
 
-try:
-    load_agent()
-except Exception as _e:
-    print(f"[WARNING] Could not auto-load agent: {_e}")
+def _is_rate_limit(error: Exception) -> bool:
+    try:
+        import groq
+    except ImportError:
+        return False
+    return isinstance(error, groq.RateLimitError)
 
 
 # ── Chat Function ──────────────────────────────────────────────────────────────
@@ -42,8 +68,6 @@ EMPTY_COMPOSER = {"text": "", "files": []}
 
 
 def chat(payload: dict, history: list):
-    global agent
-
     message = (payload.get("text") or "").strip()
     files = payload.get("files") or []
     image_path = files[0] if files else None
@@ -54,23 +78,24 @@ def chat(payload: dict, history: list):
     if not message:
         return history, history, EMPTY_COMPOSER
 
-    if agent is None:
-        try:
-            load_agent()
-        except Exception as e:
-            history = history + [
-                {"role": "user", "content": message},
-                {"role": "assistant", "content": f"Assistant isn't available right now ({e})."},
-            ]
-            return history, history, EMPTY_COMPOSER
+    try:
+        farm_agent = load_agent()
+    except Exception:
+        # Details go to the server log only: error text can name config, paths or keys.
+        logger.exception("Could not load the agent")
+        history = history + [
+            {"role": "user", "content": message},
+            {"role": "assistant", "content": "The assistant isn't available right now. Please try again later."},
+        ]
+        return history, history, EMPTY_COMPOSER
 
     try:
         # FarmAgent.run() already falls back to the local fine-tuned model when
         # one is configured, so reaching this except means no answer was possible.
-        response = agent.run(message=message, image_path=image_path, history=history).answer
+        response = farm_agent.run(message=message, image_path=image_path, history=history).answer
     except Exception as e:
-        err = str(e)
-        if "429" in err or "rate limit" in err.lower():
+        logger.exception("Chat request failed")
+        if _is_rate_limit(e):
             response = "Too many requests right now — please wait a moment and try again."
         else:
             response = "Something went wrong. Please try again."
@@ -105,12 +130,17 @@ FEATURES = [
 
 CROPS = ["Wheat", "Rice", "Tomato", "Potato", "Cotton", "Corn", "Sugarcane", "Onion", "+more"]
 
-STATUS_OK = agent is not None
-STATUS_HTML = (
-    '<span class="status-dot"></span> Assistant online'
-    if STATUS_OK else
-    '<span class="status-dot"></span> Assistant offline — set GROQ_API_KEY'
-)
+def status_html() -> str:
+    """Re-evaluated on every page load (demo.load below), so the pill reflects the
+    agent's state now, not at import time. The is-ok / is-bad class sits inside
+    the HTML so it updates together with the text."""
+    if agent is not None:
+        return '<span class="is-ok"><span class="status-dot"></span> Assistant online</span>'
+    if not os.getenv("GROQ_API_KEY"):
+        return '<span class="is-bad"><span class="status-dot"></span> Assistant offline — set GROQ_API_KEY</span>'
+    if _agent_load_failed:
+        return '<span class="is-bad"><span class="status-dot"></span> Assistant offline — see server log</span>'
+    return '<span class="is-ok"><span class="status-dot"></span> Assistant starting…</span>'
 
 HERO_HTML = """
 <div class="hero">
@@ -321,7 +351,7 @@ with gr.Blocks(title="Farm Assistant") as demo:
 
     with gr.Row(elem_classes="topbar"):
         gr.Markdown("🌾 **Farm Assistant**", elem_classes="brand")
-        gr.Markdown(STATUS_HTML, elem_classes=["status-pill", "is-ok" if STATUS_OK else "is-bad"], sanitize_html=False)
+        status_pill = gr.Markdown(status_html(), elem_classes="status-pill", sanitize_html=False)
 
     # ── Screen 1: Welcome / portal ───────────────────────────────────────────
     with gr.Column(elem_classes="welcome-screen", visible=True) as welcome_screen:
@@ -369,10 +399,12 @@ with gr.Blocks(title="Farm Assistant") as demo:
     start_btn.click(fn=enter_chat, outputs=[welcome_screen, chat_screen])
     back_btn.click(fn=go_home, outputs=[welcome_screen, chat_screen])
 
+    demo.load(fn=status_html, outputs=status_pill)
     msg_input.submit(
         fn=chat,
         inputs=[msg_input, history_state],
         outputs=[chatbot, history_state, msg_input],
+        concurrency_limit=CONCURRENCY_LIMIT,   # Gradio's default is 1: one farmer at a time
     )
     clear_btn.click(
         fn=clear_chat,
@@ -381,6 +413,10 @@ with gr.Blocks(title="Farm Assistant") as demo:
 
 
 if __name__ == "__main__":
+    try:
+        load_agent()
+    except Exception as e:
+        logger.warning("Could not load the agent at start-up (will retry on the first message): %s", e)
     demo.launch(
         server_name="0.0.0.0",
         server_port=7860,

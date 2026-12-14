@@ -36,7 +36,7 @@ class FakeFallback:
         self.loads = 0
         self.fail_load = fail_load
 
-    def _load(self):
+    def load(self):
         self.loads += 1
         if self.fail_load:
             raise OSError("model download failed")
@@ -93,9 +93,25 @@ def test_banned_pesticide_warning_is_appended(tmp_path):
 
 
 def test_llm_failure_uses_the_fallback_model(tmp_path):
-    agent = make_agent(tmp_path, [RuntimeError("429 rate limit")], fallback_llm=FakeFallback())
+    agent = make_agent(tmp_path, [TimeoutError("request timed out")], fallback_llm=FakeFallback())
     result = agent.run("how to control aphids?")
     assert result.fallback_used and result.answer.endswith("fallback answer")
+
+
+def test_groq_rate_limit_uses_the_fallback_model(tmp_path):
+    groq = pytest.importorskip("groq")
+    httpx = pytest.importorskip("httpx")
+    response = httpx.Response(429, request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions"))
+    error = groq.RateLimitError("rate limit reached", response=response, body=None)
+    result = make_agent(tmp_path, [error], fallback_llm=FakeFallback()).run("how to control aphids?")
+    assert result.fallback_used
+
+
+def test_a_bug_in_our_code_is_not_hidden_by_the_fallback(tmp_path):
+    # Only hosted-LLM failures switch to the backup model; a programming error must surface.
+    fallback = FakeFallback()
+    with pytest.raises(TypeError):
+        make_agent(tmp_path, [TypeError("bad argument")], fallback_llm=fallback).run("how to control aphids?")
 
 
 def test_warm_up_preloads_the_fallback_model(tmp_path):
@@ -111,8 +127,8 @@ def test_warm_up_survives_a_failed_preload(tmp_path):
 
 
 def test_llm_failure_without_fallback_raises(tmp_path):
-    with pytest.raises(RuntimeError):
-        make_agent(tmp_path, [RuntimeError("down")]).run("how to control aphids?")
+    with pytest.raises(TimeoutError):
+        make_agent(tmp_path, [TimeoutError("down")]).run("how to control aphids?")
 
 
 def test_history_window_keeps_only_recent_turns():

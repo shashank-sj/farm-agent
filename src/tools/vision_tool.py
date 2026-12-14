@@ -19,6 +19,7 @@ model never chooses — or invents — a file path.
 """
 
 import logging
+import threading
 from pathlib import Path
 
 logger = logging.getLogger("farm-tools")
@@ -120,8 +121,18 @@ class FarmVisionTool:
         self.model_path = model_path
         self._model = None
         self.unavailable_reason = ""
+        # Ultralytics models are not thread-safe: two requests predicting on the
+        # same YOLO object at once can mix up their results. The lock covers both
+        # the lazy load and inference (a CPU classification takes ~50 ms).
+        self._lock = threading.Lock()
+
+    def warm_up(self) -> bool:
+        """Load the weights now instead of on the first photo."""
+        with self._lock:
+            return self._get_model() is not None
 
     def _get_model(self):
+        """Call with self._lock held."""
         if self._model is None and not self.unavailable_reason:
             try:
                 from ultralytics import YOLO
@@ -138,16 +149,17 @@ class FarmVisionTool:
         return self._model
 
     def run(self, image_path: str) -> str:
-        model = self._get_model()
-        if model is None:
-            return "Photo analysis is not available right now. Ask the farmer to describe the symptoms instead."
         if not Path(image_path).exists():
             return "The uploaded image could not be read. Ask the farmer to upload it again."
-        try:
-            probs = model(image_path, verbose=False)[0].probs
-            k = min(3, len(model.names))
-            top = [(model.names[int(probs.top5[i])], float(probs.top5conf[i])) for i in range(k)]
-            return format_prediction(top)
-        except Exception as e:
-            logger.error(f"Vision analysis error: {e}")
-            return "Photo analysis failed for this image. Ask the farmer to try a different photo."
+        with self._lock:
+            model = self._get_model()
+            if model is None:
+                return "Photo analysis is not available right now. Ask the farmer to describe the symptoms instead."
+            try:
+                probs = model(image_path, verbose=False)[0].probs
+                k = min(3, len(model.names))
+                top = [(model.names[int(probs.top5[i])], float(probs.top5conf[i])) for i in range(k)]
+            except Exception as e:
+                logger.error("Vision analysis error: %s", e)
+                return "Photo analysis failed for this image. Ask the farmer to try a different photo."
+        return format_prediction(top)

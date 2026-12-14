@@ -34,13 +34,17 @@ class LocalFarmLLM:
         # app.py preloads the model in a background thread; a request that
         # arrives mid-load waits here instead of starting a second load.
         self._load_lock = threading.Lock()
+        # One generation at a time: on a CPU Space, parallel generate() calls
+        # only compete for the same cores and multiply peak memory.
+        self._generate_lock = threading.Lock()
 
     @classmethod
     def from_env(cls) -> Optional["LocalFarmLLM"]:
         model_id = os.getenv("LOCAL_LLM_MODEL", "").strip()
         return cls(model_id) if model_id else None
 
-    def _load(self):
+    def load(self):
+        """Load the model and tokenizer if they aren't loaded yet (safe to call from several threads)."""
         with self._load_lock:
             return self._load_unlocked()
 
@@ -63,14 +67,14 @@ class LocalFarmLLM:
     def answer(self, question: str, context: str = "") -> str:
         import torch
 
-        model, tokenizer = self._load()
+        model, tokenizer = self.load()
         messages = [
             {"role": "system", "content": FT_SYSTEM_PROMPT},
             {"role": "user", "content": build_user_message(question, context)},
         ]
         prompt = tokenizer.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
         inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False).to(self.device)
-        with torch.no_grad():
+        with self._generate_lock, torch.no_grad():
             output = model.generate(
                 **inputs,
                 max_new_tokens=self.max_new_tokens,

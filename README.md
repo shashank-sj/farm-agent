@@ -52,7 +52,7 @@ user message (+ optional photo)
 | `farm_rag` | Hybrid retrieval: BM25 (from scratch) + FAISS (BGE-small embeddings) → Reciprocal Rank Fusion → cross-encoder re-ranking (MiniLM) | `src/retrieval/`, `src/tools/rag_tool.py` |
 | vision | YOLOv8s-cls, 27 classes (15 PlantVillage leaf classes + 12 insect classes), confidence-gated, beneficial insects flagged | `src/tools/vision_tool.py` |
 | `farm_web_search` | Tavily restricted to agri/government domains, DuckDuckGo fallback, results framed as untrusted | `src/tools/search_tool.py` |
-| `yield_prediction` | Gradient-boosted trees on Indian state crop data (1997–2020), time-based split; rule-based fallback | `scripts/train_yield_model.py`, `src/tools/yield_tool.py` |
+| `yield_prediction` | Gradient-boosted trees on Indian state crop data (1997–2020), time-based split; rule-based fallback. Asks the farmer for fertilizer/pesticide amounts; if they don't know, uses the typical amounts for that crop and state and says so | `scripts/train_yield_model.py`, `src/tools/yield_tool.py` |
 | fallback LLM | Qwen2.5-0.5B-Instruct fine-tuned with QLoRA on 1,859 cleaned agri Q&A pairs (from 22.6K raw rows, 72% of them duplicates) | `finetune/`, `src/llm/local_llm.py` |
 | guardrails | Pattern-based crisis / poisoning / banned-pesticide screen that runs before the LLM | `src/agent/guardrails.py` |
 | telemetry | One structured JSON record per interaction; optional MLflow metrics | `src/observability/telemetry.py` |

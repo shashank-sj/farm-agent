@@ -28,8 +28,9 @@
       "score": 1.0,
       "passed": {
         "ml-rice-punjab-kharif": true,
-        "ml-wheat-up-rabi": true,
-        "ml-maize-karnataka": true,
+        "ml-wheat-up-rabi-assumed-pesticide": true,
+        "ml-maize-karnataka-assumed-inputs": true,
+        "ml-asks-for-missing-inputs": true,
         "ml-potato-wb-rabi": true,
         "rule-no-state": true,
         "rule-unknown-state": true,
@@ -41,15 +42,20 @@
           "yield": 3.1,
           "unit": "ha"
         },
-        "ml-wheat-up-rabi": {
+        "ml-wheat-up-rabi-assumed-pesticide": {
           "path": "ml",
-          "yield": 1.15,
+          "yield": 1.35,
           "unit": "ha"
         },
-        "ml-maize-karnataka": {
+        "ml-maize-karnataka-assumed-inputs": {
           "path": "ml",
-          "yield": 2.21,
+          "yield": 2.56,
           "unit": "ha"
+        },
+        "ml-asks-for-missing-inputs": {
+          "path": "none",
+          "yield": null,
+          "unit": null
         },
         "ml-potato-wb-rabi": {
           "path": "ml",
@@ -193,16 +199,16 @@
   "env": {
     "torch": "2.15.0+cpu",
     "torchvision": "0.29.2+cpu",
-    "ultralytics": "8.4.197",
-    "sentence-transformers": "6.2.0",
-    "transformers": "5.22.1",
-    "faiss-cpu": "1.15.1",
+    "ultralytics": "8.4.238",
+    "sentence-transformers": "6.3.0",
+    "transformers": "5.27.1",
+    "faiss-cpu": "1.16.1",
     "scikit-learn": "1.6.1",
-    "langchain-core": "1.7.3",
-    "langgraph": "1.2.19",
-    "langchain-groq": "1.1.3",
+    "langchain-core": "1.9.4",
+    "langgraph": "1.3.3",
+    "langchain-groq": "1.2.1",
     "ddgs": "9.16.1",
     "GROQ_MODEL": "default"
   },
-  "updated": "2026-11-01T11:25:33+00:00"
+  "updated": "2026-12-14T14:52:42+00:00"
 }
