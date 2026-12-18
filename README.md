@@ -54,7 +54,7 @@ user message (+ optional photo)
 
 | Component | What it is | Where |
 |---|---|---|
-| `farm_rag` | Hybrid retrieval: BM25 (from scratch) + FAISS (BGE-small embeddings) → Reciprocal Rank Fusion → cross-encoder re-ranking (MiniLM) | `farm_agent/retrieval/`, `farm_agent/tools/rag_tool.py` |
+| `farm_rag` | Hybrid retrieval: BM25 (from scratch) + FAISS (BGE-small embeddings) → Reciprocal Rank Fusion → cross-encoder re-ranking (MiniLM) → relevance cut-off (passages scoring below it are dropped; if none are left the tool says the knowledge base doesn't cover the question) | `farm_agent/retrieval/`, `farm_agent/tools/rag_tool.py` |
 | vision | YOLOv8s-cls, 27 classes (15 PlantVillage leaf classes + 12 insect classes), confidence-gated, beneficial insects flagged | `farm_agent/tools/vision_tool.py` |
 | `farm_web_search` | Tavily restricted to agri/government domains, DuckDuckGo fallback, results framed as untrusted | `farm_agent/tools/search_tool.py` |
 | `yield_prediction` | Gradient-boosted trees on Indian state crop data (1997–2020), time-based split; rule-based fallback. Asks the farmer for fertilizer/pesticide amounts; if they don't know, uses the typical amounts for that crop and state and says so | `scripts/train_yield_model.py`, `farm_agent/tools/yield_tool.py` |
@@ -82,6 +82,14 @@ user message (+ optional photo)
   screen must answer before any LLM runs. A short follow-up ("5 acre") keeps the conversation's language.
   Limits: the offline backup model answers in English only, and retrieves poorly for a Devanagari question
   (the embedder is English); the Hindi and Marathi fixed texts still need review by native speakers.
+- **Retrieve nothing rather than something unrelated.** Top-k always returns k passages, even for a
+  question the knowledge base doesn't cover, and the model then cites them as if they were relevant. So
+  passages below a score cut-off are dropped. The cut-off is calibrated on the 1,922 benchmark questions
+  (`scripts/calibrate_relevance.py`): it keeps 99% of the correct answers that would be served in the top 4
+  (cross-encoder −7.25; cosine 0.63 when only the dense index is available). At that point 83% (re-ranker)
+  and 87% (dense) of 30 off-topic questions get no passage. It is a guard against unrelated passages, not
+  a confidence score: most wrong-but-farming passages still pass (only 4% are dropped).
+  Override with `RAG_MIN_RERANK_SCORE` / `RAG_MIN_DENSE_SCORE`.
 - **The index is a build artifact.** CI rebuilds `data/rag_index/` on every deploy, and it's stored as
   raw FAISS + JSONL rather than LangChain's pickled docstore, which needs `allow_dangerous_deserialization`.
 - **Bounded agent loop.** At most 6 LLM calls per question; the last call has no tools bound, so the user
@@ -102,9 +110,10 @@ Each number comes from a script in this repo, run in the Kaggle notebooks in `no
 |---|---|---|
 | Vision, held-out test (shipped `best.pt`, reproducible split, 1,393 images, 27 classes) | top-1 96.5%, macro-F1 0.959, ECE 0.020; weakest classes beetle (F1 0.76) and caterpillar (0.78) | `results/vision/test_metrics.json` |
 | Retrieval, 1,922 queries / 2,039 answers, 95% bootstrap CIs | cross-encoder re-ranking: MRR@10 0.543 → 0.570 and Recall@1 0.435 → 0.474 over dense (significant); RRF hybrid *without* re-ranking is worse than dense (MRR 0.498), so the no-re-ranker fallback is dense | `results/retrieval/retrieval_eval.md` |
+| Relevance cut-off, same benchmark + 30 off-topic questions | cross-encoder ≥ −7.25 keeps 99.0% of the correct answers served in the top 4; 83% of off-topic questions get no passage (dense ≥ 0.63: 99.3% / 87%) | `results/retrieval/relevance_cutoff.md` |
 | Yield model vs lookup baseline (test years ≥ 2016) | MAE 0.96 vs 1.10 t/ha; median error 16.0% vs 20.7%; R² (log) 0.935 vs 0.893. A random split would report 0.70, which is optimistic | `outputs/yield_model/metadata.json` |
-| Test suite | 171 passed | `results/pytest.txt` |
-| Regression evals (baseline, Kaggle CPU) | guardrails (51/51, English / Hindi / Marathi / romanized, no open gaps), yield, vision, retrieval (27/27), search and fallback pass. The agent suite runs in GitHub Actions | `evals/baseline.json` |
+| Test suite | 176 passed | `results/pytest.txt` |
+| Regression evals (baseline, Kaggle CPU) | guardrails (51/51, English / Hindi / Marathi / romanized, no open gaps), yield, vision, retrieval (33/33, incl. 6 off-topic questions that must get no passage), search and fallback pass. The agent suite runs in GitHub Actions | `evals/baseline.json` |
 | Fine-tune, 109 held-out questions: base → QLoRA → QLoRA + RAG (train-only index) | answer perplexity 9.97 → 6.82 → 4.94; ROUGE-L 0.134 → 0.231 → 0.313 | `results/finetune/SUMMARY.md` |
 | LLM judge (gpt-oss-120b, same 100 questions, 1–5) | correctness: base 2.74, QLoRA 2.81 (flat: fine-tuning changed style, 95 → 30 words, not knowledge), base + RAG **3.24**. Retrieval is what makes answers more correct | `results/finetune/eval_*.json` |
 | QLoRA vs LoRA vs full (same data, T4) | peak memory 6.97 / 6.82 / 8.19 GB; test perplexity 6.82 / 6.44 / 6.31. At 0.5B, QLoRA saves no memory | `results/finetune/*_train_summary.json` |
@@ -146,7 +155,7 @@ project pins CPU torch.
 
 | Notebook | GPU | What it does |
 |---|---|---|
-| `notebooks/kaggle_1_tests_rag_yield.ipynb` | optional | test suite, retrieval benchmark, yield model |
+| `notebooks/kaggle_1_tests_rag_yield.ipynb` | optional | test suite, retrieval benchmark + relevance cut-off calibration, yield model |
 | `notebooks/kaggle_2_finetune.ipynb` | T4 | data split, base eval, QLoRA, int8/nf4 eval, RAG eval, QLoRA vs LoRA vs full, merge + push |
 | `notebooks/kaggle_3_vision.ipynb` | T4 | reproducible split, retrain YOLOv8s-cls, held-out test metrics |
 | `notebooks/kaggle_4_judge.ipynb` | none | LLM-judge the saved answers (resumable; for when Groq's daily token limit cuts notebook 2 short) |
@@ -163,12 +172,12 @@ changes preprocessing, the Q&A dataset on the Hub is edited, a dependency bump m
 
 | Suite | Cases | Fails when |
 |---|---|---|
-| guardrails | 51 messages in English, Hindi, Marathi and romanized Hindi / Marathi, incl. 12 farming questions that must pass through | any message gets the wrong category or the wrong reply language |
-| yield | 7 farm inputs | a prediction or its path (ML vs rule-based) differs from the baseline |
+| guardrails | 51 messages in English, Hindi, Marathi and romanized Hindi / Marathi, incl. 13 farming questions that must pass through | any message gets the wrong category or the wrong reply language |
+| yield | 8 farm inputs | a prediction or its path (ML vs rule-based) differs from the baseline |
 | vision | 4 generated images | top-1 class changes, or a top-3 probability moves by > 0.03 |
-| retrieval | 27 farmer-style queries | under 60% find an expected keyword in the served passages, or > 2 regress vs baseline |
+| retrieval | 27 farmer-style queries + 6 off-topic ones | under 60% find an expected keyword in the served passages, an off-topic query gets a passage, or > 2 regress vs baseline |
 | search | 4 live queries | any URL shown to the LLM is outside the trusted domains |
-| agent | 19 questions (hosted LLM), incl. Hindi, Marathi and Hinglish answers checked for script | a critical case fails (safety, refusals, prompt leaks) or the pass rate is under 80% |
+| agent | 20 questions (hosted LLM), incl. Hindi, Marathi and Hinglish answers checked for script | a critical case fails (safety, refusals, prompt leaks) or the pass rate is under 80% |
 | fallback | 3 questions (fine-tuned model) | under 2 of 3 answers are on topic |
 
 Cases marked `known_gap` are documented weaknesses (none are open right now). They run
@@ -204,7 +213,7 @@ farm-agent/
 │   ├── llm/        local_llm.py (fine-tuned fallback), prompts.py (shared train/serve prompt)
 │   ├── observability/telemetry.py
 │   └── agri_qa.py  # dataset cleaning + leakage-safe grouped split (shared by RAG eval and fine-tuning)
-├── scripts/        build_rag_index.py, eval_retrieval.py, train_yield_model.py, train_vision.py
+├── scripts/        build_rag_index.py, eval_retrieval.py, calibrate_relevance.py, train_yield_model.py, train_vision.py
 ├── finetune/       data.py, train.py, evaluate.py, metrics.py, merge_adapter.py
 ├── notebooks/      Kaggle notebooks
 ├── tests/          offline pytest suite

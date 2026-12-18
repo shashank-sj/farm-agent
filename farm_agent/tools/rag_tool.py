@@ -1,9 +1,16 @@
-"""FarmRAGTool — hybrid search (BM25 + FAISS + cross-encoder) over the farm knowledge base."""
+"""FarmRAGTool — hybrid search (BM25 + FAISS + cross-encoder) over the farm knowledge base.
+
+Passages scoring below a relevance cut-off are not shown to the LLM. Without one,
+a question the knowledge base doesn't cover still gets its 4 "best" passages,
+labelled as knowledge-base facts with numbers to cite, and the model tends to
+answer from them. With it, the model is told plainly that nothing relevant was
+found, and can use web search or say so.
+"""
 
 import logging
 import os
 import threading
-from typing import Type
+from typing import Optional, Type
 
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
@@ -16,6 +23,24 @@ from farm_agent.tools.sources import Source
 logger = logging.getLogger("farm-tools")
 
 DEFAULT_INDEX_PATH = "data/rag_index"
+
+# Relevance cut-offs, from scripts/calibrate_relevance.py (results/retrieval/relevance_cutoff.md):
+# the score that keeps 95% of correct answers on the 1,922-question benchmark. Each
+# depends on its model — re-run the calibration when changing one; a test checks these
+# match the recorded calibration.
+MIN_RERANK_SCORE = -7.25   # cross-encoder score (normal serving)
+MIN_DENSE_SCORE = 0.63    # cosine similarity (dense-only fallback, when the re-ranker can't load)
+
+NOTHING_RELEVANT = (
+    "Nothing in the knowledge base is relevant enough to this query. Don't present general knowledge "
+    "as coming from the knowledge base. For current prices, laws or schemes, try farm_web_search; "
+    "otherwise tell the farmer the knowledge base doesn't cover this and suggest their local KVK."
+)
+
+
+def _env_float(name: str, default: float) -> float:
+    value = os.getenv(name) or ""       # empty value in .env → default
+    return float(value) if value.strip() else default
 
 
 class RAGInput(BaseModel):
@@ -32,12 +57,18 @@ class FarmRAGTool:
         use_reranker: bool = True,
         embed_model: str = DEFAULT_EMBED_MODEL,
         rerank_model: str = DEFAULT_RERANK_MODEL,
+        min_rerank_score: Optional[float] = None,
+        min_dense_score: Optional[float] = None,
     ):
         self.index_path = index_path
         self.top_n = top_n
         self.use_reranker = use_reranker and os.getenv("RAG_DISABLE_RERANKER", "") != "1"
         self.embed_model = embed_model
         self.rerank_model = rerank_model
+        self.min_rerank_score = (min_rerank_score if min_rerank_score is not None
+                                 else _env_float("RAG_MIN_RERANK_SCORE", MIN_RERANK_SCORE))
+        self.min_dense_score = (min_dense_score if min_dense_score is not None
+                                else _env_float("RAG_MIN_DENSE_SCORE", MIN_DENSE_SCORE))
         self._retriever = None
         self.unavailable_reason = ""
         self._load_lock = threading.Lock()   # warm-up thread vs first request
@@ -81,6 +112,21 @@ class FarmRAGTool:
     def run(self, query: str) -> str:
         return self.search(query)[0]
 
+    def relevant_hits(self, query: str) -> list:
+        """The top passages for `query` that clear the relevance cut-off (best first).
+        Raises if the knowledge base isn't loaded; search() handles that case."""
+        retriever = self.get_retriever()
+        if retriever is None:
+            raise RuntimeError(f"knowledge base unavailable: {self.unavailable_reason}")
+        hits = retriever.retrieve(query, top_n=self.top_n)
+        # Without a re-ranker the retriever serves dense results, scored by cosine similarity.
+        cutoff = self.min_rerank_score if retriever.reranker is not None else self.min_dense_score
+        kept = [h for h in hits if h.score >= cutoff]
+        if len(kept) < len(hits):
+            logger.info("farm_rag: %d of %d passages below the relevance cut-off %.2f",
+                        len(hits) - len(kept), len(hits), cutoff)
+        return kept
+
     def search(self, query: str, start: int = 1) -> tuple[str, list[Source]]:
         """Passages numbered from `start` (the agent continues the numbering across
         tool calls, so every [n] in one answer is unique), plus what each number
@@ -89,12 +135,12 @@ class FarmRAGTool:
         if retriever is None:
             return "Knowledge base not available right now. Answer only if another tool can help; otherwise say so.", []
         try:
-            hits = retriever.retrieve(query, top_n=self.top_n)
+            hits = self.relevant_hits(query)
         except Exception as e:
             logger.error("RAG search error: %s", e)
             return "Knowledge base search failed for this query.", []
         if not hits:
-            return "No relevant information found in the knowledge base for this query.", []
+            return NOTHING_RELEVANT, []
         return format_hits(hits, start), [source_for_chunk(n, hit.chunk) for n, hit in enumerate(hits, start)]
 
     def as_tool(self) -> BaseTool:

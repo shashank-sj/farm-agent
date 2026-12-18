@@ -202,11 +202,15 @@ def run_retrieval(ctx) -> SuiteResult:
     suite = SuiteResult("retrieval")
     suite.notes.append(f"index: {len(retriever.index.chunks)} chunks, reranker: {'on' if retriever.reranker else 'off'}")
     for case in load_cases("retrieval"):
-        hits = retriever.retrieve(case["query"], top_n=rag.top_n)
-        passages = " ".join(h.chunk.text for h in hits)
-        ok = contains_any(passages, case["expect_any"])
-        top = hits[0].chunk.text[:80].replace("\n", " ") if hits else ""
-        suite.cases.append(CaseResult(case["id"], ok, f"top-1: {top!r}", known_gap=case.get("known_gap", "")))
+        hits = rag.relevant_hits(case["query"])          # after the relevance cut-off, as served
+        if case.get("expect_none"):                       # off-topic: no passage may reach the LLM
+            ok = not hits
+            detail = f"{len(hits)} passages, top score {hits[0].score:.2f}" if hits else "no passage"
+        else:
+            ok = contains_any(" ".join(h.chunk.text for h in hits), case["expect_any"])
+            top = hits[0].chunk.text[:80].replace("\n", " ") if hits else ""
+            detail = f"top-1 ({hits[0].score:.2f}): {top!r}" if hits else "no passage above the cut-off"
+        suite.cases.append(CaseResult(case["id"], ok, detail, known_gap=case.get("known_gap", "")))
     return suite
 
 

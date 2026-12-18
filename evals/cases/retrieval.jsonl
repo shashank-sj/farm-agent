@@ -25,3 +25,9 @@
 {"id": "intercropping", "query": "benefits of intercropping", "expect_any": ["intercrop"]}
 {"id": "exact-pmfby", "query": "PMFBY crop insurance claim", "expect_any": ["pmfby", "fasal bima", "crop insurance"]}
 {"id": "exact-soil-health-card", "query": "Soil Health Card scheme", "expect_any": ["soil health card"]}
+{"id": "offtopic-cake", "query": "how to bake a chocolate cake without an oven", "expect_none": true}
+{"id": "offtopic-windows", "query": "how to install windows 11 on a laptop", "expect_none": true}
+{"id": "offtopic-stock", "query": "what is the share price of Reliance Industries", "expect_none": true}
+{"id": "offtopic-ankle", "query": "how to treat a sprained ankle at home", "expect_none": true}
+{"id": "offtopic-chess", "query": "what are the rules of castling in chess", "expect_none": true}
+{"id": "offtopic-visa", "query": "documents needed for a US tourist visa", "expect_none": true}

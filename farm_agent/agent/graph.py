@@ -493,7 +493,8 @@ class FarmAgent:
             context_parts.append(self.vision_tool.run(image_path))
         if self.rag_tool.is_available():
             text, sources = self.rag_tool.search(message)
-            context_parts.append(text)
+            if sources:     # passages, not the "nothing relevant" note meant for the main model
+                context_parts.append(text)
         answer = self.fallback_llm.answer(message, "\n\n".join(context_parts))
         return ui_text(language, "fallback_banner") + answer, sources
 

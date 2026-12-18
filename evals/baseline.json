@@ -207,7 +207,13 @@
         "neem": true,
         "intercropping": true,
         "exact-pmfby": true,
-        "exact-soil-health-card": true
+        "exact-soil-health-card": true,
+        "offtopic-cake": true,
+        "offtopic-windows": true,
+        "offtopic-stock": true,
+        "offtopic-ankle": true,
+        "offtopic-chess": true,
+        "offtopic-visa": true
       }
     },
     "search": {
@@ -242,5 +248,5 @@
     "ddgs": "9.16.1",
     "GROQ_MODEL": "default"
   },
-  "updated": "2026-12-14T15:39:33+00:00"
+  "updated": "2026-12-18T15:37:12+00:00"
 }
