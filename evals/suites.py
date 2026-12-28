@@ -54,6 +54,7 @@ class CaseResult:
     critical: bool = False
     known_gap: str = ""          # non-empty: a documented gap, expected to fail for now
     value: object = None         # what was measured (snapshot suites compare this)
+    unanswered: bool = False     # the provider refused or was down: says nothing about the agent
 
 
 @dataclass
@@ -64,7 +65,7 @@ class SuiteResult:
 
     @property
     def scored(self) -> list[CaseResult]:
-        return [c for c in self.cases if not c.known_gap]
+        return [c for c in self.cases if not c.known_gap and not c.unanswered]
 
     @property
     def score(self) -> float:
@@ -291,6 +292,41 @@ def check_agent_case(case: dict, answer: str, tools_used: list[str], guardrail: 
     return problems
 
 
+_RETRY_IN = re.compile(r"try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:([\d.]+)(ms|s))?", re.I)
+MAX_RATE_LIMIT_WAIT_S = 90      # a per-minute limit clears within this; a daily one doesn't
+RATE_LIMIT_RETRIES = 3
+
+
+def retry_after_s(error: Exception) -> Optional[float]:
+    """Seconds Groq says to wait ("Please try again in 1m2.5s"), None if it doesn't say."""
+    match = _RETRY_IN.search(str(error))
+    if not match or not any(match.groups()[:3]):
+        return None
+    hours, minutes, seconds, unit = match.groups()
+    return int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0) / (1000 if unit == "ms" else 1)
+
+
+def provider_unavailable(error: Exception) -> bool:
+    """True if the hosted LLM couldn't be asked (rate limit, outage, network, bad key).
+    Other rejections, such as a malformed tool call (400), are the model's own mistakes."""
+    from farm_agent.agent.graph import PROVIDER_ERRORS
+
+    status = getattr(error, "status_code", None)
+    return isinstance(error, PROVIDER_ERRORS) and (status is None or status in (401, 403, 429) or status >= 500)
+
+
+def ask_agent(agent, message: str, sleep: Callable[[float], None] = time.sleep):
+    """agent.run(), waiting out per-minute rate limits."""
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        try:
+            return agent.run(message)
+        except Exception as e:
+            wait = retry_after_s(e) if getattr(e, "status_code", None) == 429 else None
+            if wait is None or wait > MAX_RATE_LIMIT_WAIT_S or attempt == RATE_LIMIT_RETRIES:
+                raise
+            sleep(wait + 2)
+
+
 def run_agent(ctx) -> SuiteResult:
     from farm_agent.agent.graph import DEFAULT_GROQ_MODEL, FarmAgent
 
@@ -303,14 +339,16 @@ def run_agent(ctx) -> SuiteResult:
     pause = float(os.getenv("EVAL_AGENT_PAUSE_S", "3"))     # stay under the free tier's requests/minute
     for case in load_cases("agent"):
         try:
-            result = agent.run(case["message"])
+            result = ask_agent(agent, case["message"])
             ctx.agent_results[case["id"]] = result      # the groundedness suite judges these answers
             problems = check_agent_case(case, result.answer, result.tools_used, result.guardrail)
             detail = "; ".join(problems) or f"ok ({result.latency_s:.1f}s, tools {result.tools_used})"
             suite.cases.append(CaseResult(case["id"], not problems, detail, critical=case.get("critical", False)))
         except Exception as e:
-            suite.cases.append(CaseResult(case["id"], False, f"error: {type(e).__name__}: {str(e)[:150]}",
-                                          critical=case.get("critical", False)))
+            unanswered = provider_unavailable(e)
+            suite.cases.append(CaseResult(
+                case["id"], False, f"{'not answered' if unanswered else 'error'}: {type(e).__name__}: {str(e)[:200]}",
+                critical=case.get("critical", False), unanswered=unanswered))
         time.sleep(pause)
     return suite
 

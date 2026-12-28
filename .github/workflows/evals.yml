@@ -4,12 +4,12 @@ name: Regression evals
 # hosted LLM (agent), web search, the fine-tuned fallback model and the LLM judge
 # (groundedness, report-only). They cost Groq tokens (20 agent questions and about
 # 20 judge calls per run), so they run when code that shapes the answers changes,
-# plus weekly: a hosted model can change with no commit here.
+# plus weekly: a hosted model can change with no commit here. app.py is left out on
+# purpose: it is only the UI, and a run uses up Groq quota the live demo needs.
 on:
   push:
     branches: [main]
     paths:
-      - "app.py"
       - "farm_agent/**"
       - "evals/**"
       - "outputs/**"

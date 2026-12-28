@@ -13,6 +13,11 @@ A suite FAILS when:
 Cases marked "known_gap" are documented weaknesses: they are run and reported,
 but don't fail the suite. When one starts passing the report says so, so the
 marker can be removed and the case starts guarding the fix.
+A suite is INCONCLUSIVE when the hosted LLM didn't answer enough of its questions
+(rate limit, outage): a critical case, or more than MAX_UNANSWERED of them. The run
+still exits 1, because nothing was verified, but it gives no pass rate: running out
+of quota must not look like a worse agent. A critical case that was answered wrongly
+is a failure either way.
 The suites in REPORT_ONLY are graded by an LLM judge. They are shown in the report
 but never fail a run, not even by crashing: a judge's opinion can change without
 any change here, and this one hasn't been compared with human ratings yet.
@@ -37,6 +42,7 @@ DEFAULT_BASELINE = Path(__file__).parent / "baseline.json"
 
 MIN_SCORE = {"retrieval": 0.6, "agent": 0.8, "fallback": 0.66}    # fallback: 2 of 3
 MAX_DROP = {"retrieval": 2}       # cases that may flip pass → fail before the suite fails
+MAX_UNANSWERED = 0.1              # share of a suite's questions
 REPORT_ONLY = {"judge_check", "groundedness"}
 
 TRACKED_PACKAGES = ["torch", "torchvision", "ultralytics", "sentence-transformers", "transformers",
@@ -73,7 +79,8 @@ def judge(suite: SuiteResult, base: dict) -> tuple[bool, list[str], list[str]]:
         reasons.append(f"critical case(s) failed: {', '.join(failed_critical)}")
     floor = MIN_SCORE.get(suite.name)
     if floor is not None and suite.score < floor:
-        reasons.append(f"pass rate {suite.score:.0%} is below the {floor:.0%} floor")
+        failed = ", ".join(c.id for c in suite.scored if not c.passed)
+        reasons.append(f"pass rate {suite.score:.0%} is below the {floor:.0%} floor (failed: {failed})")
 
     before = base.get("passed", {})
     now_failing = [c.id for c in suite.scored if not c.passed and before.get(c.id) is True]
@@ -94,16 +101,26 @@ def judge(suite: SuiteResult, base: dict) -> tuple[bool, list[str], list[str]]:
     return not reasons, reasons, notes
 
 
+def inconclusive(suite: SuiteResult) -> str:
+    """Why this run can't be judged, or "" if enough questions were answered."""
+    missing = [c for c in suite.cases if c.unanswered]
+    if not missing or (len(missing) <= MAX_UNANSWERED * len(suite.cases) and not any(c.critical for c in missing)):
+        return ""
+    return (f"inconclusive: the hosted LLM didn't answer {len(missing)} of {len(suite.cases)} questions "
+            f"({missing[0].detail}). Run it again when the provider is available.")
+
+
 def failing_suites(report: dict) -> list[str]:
     """The suites that make the run fail."""
     return [name for name, s in report["suites"].items()
-            if s["status"] in ("fail", "error") and name not in REPORT_ONLY]
+            if s["status"] in ("fail", "error", "inconclusive") and name not in REPORT_ONLY]
 
 
 def render_markdown(report: dict) -> str:
     lines = ["## Regression evals", "", "| suite | status | pass rate | cases |", "|---|---|---|---|"]
     for name, s in report["suites"].items():
-        icon = {"pass": "✅", "fail": "❌", "skip": "⏭️", "error": "💥", "report": "📊"}[s["status"]]
+        icon = {"pass": "✅", "fail": "❌", "skip": "⏭️", "error": "💥", "report": "📊",
+                "inconclusive": "❓"}[s["status"]]
         rate = f"{s['score']:.0%}" if s.get("score") is not None else "–"
         lines.append(f"| {name} | {icon} {s['status']} | {rate} | {len(s.get('cases', []))} |")
     if report["version_changes"]:
@@ -164,17 +181,25 @@ def main(argv=None) -> int:
         else:
             results[name] = suite
             passed, reasons, notes = judge(suite, baseline.get("suites", {}).get(name, {}))
+            status = "report" if name in REPORT_ONLY else "pass" if passed else "fail"
+            gap = inconclusive(suite)
+            if gap and any(c.critical and not c.passed for c in suite.scored):
+                notes.append(gap)
+            elif gap:
+                status, reasons = "inconclusive", [gap]
             entry = {
-                "status": "report" if name in REPORT_ONLY else "pass" if passed else "fail",
-                "score": round(suite.score, 4),
+                "status": status,
+                "score": None if gap else round(suite.score, 4),
                 "reasons": reasons,
                 "notes": suite.notes + notes,
                 "cases": [{"id": c.id, "passed": c.passed, "critical": c.critical, "known_gap": c.known_gap,
-                           "detail": c.detail, "value": c.value} for c in suite.cases],
+                           "unanswered": c.unanswered, "detail": c.detail, "value": c.value} for c in suite.cases],
             }
             for c in suite.cases:
-                print(f"  {'PASS' if c.passed else 'gap ' if c.known_gap else 'FAIL'}  {c.id}: {c.detail}")
-            print(f"{entry['status'].upper()} ({suite.score:.0%})" + "".join(f"\n  - {r}" for r in reasons))
+                mark = "PASS" if c.passed else "gap " if c.known_gap else "n/a " if c.unanswered else "FAIL"
+                print(f"  {mark}  {c.id}: {c.detail}")
+            shown = "no score" if gap else f"{suite.score:.0%}"
+            print(f"{status.upper()} ({shown})" + "".join(f"\n  - {r}" for r in reasons))
         report["suites"][name] = entry
 
     out = Path(args.out)
@@ -196,9 +221,12 @@ def main(argv=None) -> int:
     if args.update_baseline and results:
         suites = baseline.setdefault("suites", {})
         for name, suite in results.items():
+            if inconclusive(suite):
+                print(f"{name}: inconclusive, baseline kept")
+                continue
             suites[name] = {
                 "score": round(suite.score, 4),
-                "passed": {c.id: c.passed for c in suite.cases if not c.known_gap},
+                "passed": {c.id: c.passed for c in suite.scored},
                 **({"snapshot": {c.id: c.value for c in suite.cases}}
                    if name not in REPORT_ONLY and any(c.value is not None for c in suite.cases) else {}),
             }

@@ -112,8 +112,8 @@ Each number comes from a script in this repo, run in the Kaggle notebooks in `no
 | Retrieval, 1,922 queries / 2,039 answers, 95% bootstrap CIs | cross-encoder re-ranking: MRR@10 0.543 → 0.570 and Recall@1 0.435 → 0.474 over dense (significant); RRF hybrid *without* re-ranking is worse than dense (MRR 0.498), so the no-re-ranker fallback is dense | `results/retrieval/retrieval_eval.md` |
 | Relevance cut-off, same benchmark + 30 off-topic questions | cross-encoder ≥ −7.25 keeps 99.0% of the correct answers served in the top 4; 83% of off-topic questions get no passage (dense ≥ 0.63: 99.3% / 87%) | `results/retrieval/relevance_cutoff.md` |
 | Yield model vs lookup baseline (test years ≥ 2016) | MAE 0.96 vs 1.10 t/ha; median error 16.0% vs 20.7%; R² (log) 0.935 vs 0.893. A random split would report 0.70, which is optimistic | `outputs/yield_model/metadata.json` |
-| Test suite | 199 passed | `results/pytest.txt` |
-| Regression evals (baseline, Kaggle CPU) | guardrails (51/51, English / Hindi / Marathi / romanized, no open gaps), yield, vision, retrieval (33/33, incl. 6 off-topic questions that must get no passage), search and fallback pass. The agent and groundedness-judge suites need the live LLM and have not run yet | `evals/baseline.json` |
+| Test suite | 219 passed | `results/pytest.txt` |
+| Regression evals (baseline, Kaggle CPU) | guardrails (51/51, English / Hindi / Marathi / romanized, no open gaps), yield, vision, retrieval (33/33, incl. 6 off-topic questions that must get no passage), search and fallback pass. The agent and groundedness-judge suites need the live LLM; no score is recorded yet | `evals/baseline.json` |
 | Fine-tune, 109 held-out questions: base → QLoRA → QLoRA + RAG (train-only index) | answer perplexity 9.97 → 6.82 → 4.94; ROUGE-L 0.134 → 0.231 → 0.313 | `results/finetune/SUMMARY.md` |
 | LLM judge (gpt-oss-120b, same 100 questions, 1–5) | correctness: base 2.74, QLoRA 2.81 (flat: fine-tuning changed style, 95 → 30 words, not knowledge), base + RAG **3.24**. Retrieval is what makes answers more correct | `results/finetune/eval_*.json` |
 | QLoRA vs LoRA vs full (same data, T4) | peak memory 6.97 / 6.82 / 8.19 GB; test perplexity 6.82 / 6.44 / 6.31. At 0.5B, QLoRA saves no memory | `results/finetune/*_train_summary.json` |
@@ -186,6 +186,11 @@ Cases marked `known_gap` are documented weaknesses (none are open right now). Th
 and are reported but don't fail; when one starts passing, the report says so and the marker can be removed.
 Every report lists package versions that changed since the baseline, the usual cause of drift.
 
+If Groq refuses a question (rate limit, outage), the agent suite waits out a per-minute limit, and otherwise
+records the question as "not answered" instead of wrong. When more than 10% of the questions, or any critical
+one, go unanswered, the suite is **inconclusive**: the run is still red, but shows no pass rate, so running out
+of quota doesn't look like a worse agent.
+
 Where they run:
 - every deploy: guardrails, yield, vision and retrieval, against the index about to be shipped; a failure
   blocks the deploy;
@@ -257,8 +262,8 @@ Limits:
   *without* a citation are not judged; answers that searched but cite nothing are listed in the report.
 - The groundedness judge (gpt-oss-120b) and the agent (gpt-oss-20b) are from the same family, so they may
   share blind spots.
-- The agent, `judge_check` and groundedness suites have not run against the live models yet (they need
-  the `GROQ_API_KEY` secret), so there are no scores to report.
+- No live scores are quoted yet for the agent, `judge_check` and groundedness suites: Groq's free-tier limits
+  may have affected the first runs, which counted refused questions as wrong answers.
 
 ## Project structure
 
