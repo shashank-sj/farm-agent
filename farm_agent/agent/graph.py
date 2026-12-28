@@ -244,18 +244,29 @@ Formatting (Markdown):
   one numbered item per option with how to use it, where to buy it, pros, and cons / overuse risk.
 - Put warnings, overuse risks and legal cautions in a "**Precautions**" section of "- ⚠️ ..." bullets.
 - Keep it short enough to read on a phone.
-- Write the section labels in the reply language — Hindi: "**फ़सल:**", "**विकल्प**",
-  "**सावधानियाँ**"; Marathi: "**पीक:**", "**पर्याय**", "**खबरदारी**".
+- Write those section labels exactly as given in the "Section labels" line below.
 """
 
 _SCRIPT = {False: "in Devanagari script", True: "written in Latin letters, the way the farmer writes it — not Devanagari"}
 
 
+# The prompt names only the reply language's labels. When it listed the Hindi and Marathi
+# ones for every question, the model used them in English answers too.
+SECTION_LABELS = {
+    "en": '"**Crop:**", "**Options**", "**Precautions**"',
+    "hi": '"**फ़सल:**", "**विकल्प**", "**सावधानियाँ**"',
+    "mr": '"**पीक:**", "**पर्याय**", "**खबरदारी**"',
+    "hi-Latn": '"**Fasal:**", "**Vikalp**", "**Savdhaniyan**"',
+    "mr-Latn": '"**Pik:**", "**Paryay**", "**Khabardari**"',
+}
+
+
 def reply_language_line(language: Language) -> str:
-    """The last line of the system prompt: which language this answer must be in."""
+    """The end of the system prompt: this answer's section labels and language."""
+    labels = f"Section labels: {SECTION_LABELS[language.tag]}.\n"
     if language.code == "en":
-        return "Reply language: English."
-    return f"Reply language: {language.name}, {_SCRIPT[language.latin]}."
+        return labels + "Reply language: English."
+    return labels + f"Reply language: {language.name}, {_SCRIPT[language.latin]}."
 
 FINAL_ANSWER_NUDGE = (
     "You have used your tool budget for this question. Answer now using only the information "

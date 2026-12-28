@@ -271,6 +271,18 @@ def test_a_short_follow_up_keeps_the_language_of_the_conversation(tmp_path):
     assert agent.llm.calls[0][0].content.endswith("Reply language: Marathi, in Devanagari script.")
 
 
+@pytest.mark.parametrize("question, own, others", [
+    ("How do I control aphids on mustard?", "**Options**", ["**विकल्प**", "**पर्याय**", "**Vikalp**"]),
+    ("सरसों में माहू का इलाज क्या है?", "**विकल्प**", ["**पर्याय**", "**Vikalp**"]),
+    ("sarson mein mahu ka ilaj kya hai, kaunsi dawai daalein", "**Vikalp**", ["**विकल्प**", "**पर्याय**"]),
+])
+def test_the_prompt_only_shows_section_labels_of_the_reply_language(tmp_path, question, own, others):
+    agent = make_agent(tmp_path, [AIMessage(content="ok")])
+    agent.run(question)
+    prompt = agent.llm.calls[0][0].content
+    assert own in prompt and not any(label in prompt for label in others)
+
+
 def test_romanized_hindi_is_answered_in_latin_letters(tmp_path):
     agent = make_agent(tmp_path, [AIMessage(content="Neem tel ka chhidkav karein.")])
     result = agent.run("sarson mein mahu ka ilaj kya hai, kaunsi dawai daalein")
