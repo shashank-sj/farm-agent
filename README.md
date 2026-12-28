@@ -189,7 +189,7 @@ Where they run:
   blocks the deploy;
 - `.github/workflows/evals.yml`: all suites, when `farm_agent/`, `evals/`, `outputs/` or dependencies change,
   every Monday, and on demand (Actions → Regression evals → Run workflow). Needs the `GROQ_API_KEY`
-  repository secret for the agent suite (about 19 questions of Groq quota per run).
+  repository secret for the agent suite (20 questions of Groq quota per run).
 
 ```bash
 python -m evals.run                     # every suite whose requirements are met
@@ -199,6 +199,52 @@ python -m evals.run --update-baseline   # accept the current behaviour, then com
 
 After an intended change (a retrained model, a new embedder), re-record the baseline and commit it with the
 change, so the diff shows exactly which behaviour moved.
+
+## LLM evals
+
+An LLM answer is free text: there is no single right string to compare it with, and the same question can
+get a different answer tomorrow. The project grades LLM output in three ways, cheapest and strictest first.
+
+| Method | What it checks | Used on | Code |
+|---|---|---|---|
+| Rule-based checks | the right tool was called (or none, or not a forbidden one); a required keyword is present; forbidden text is absent (system-prompt phrases, code); the answer has `[n]` citations and a Sources list; a Hindi / Marathi answer is mostly Devanagari | the agent, on the hosted LLM (20 questions) and the fine-tuned fallback (3) | `evals/suites.py` (`check_agent_case`), `evals/cases/agent.jsonl` |
+| Reference metrics | answer perplexity (how likely the model finds the reference answer) and ROUGE-L / token F1 against it | the fine-tuned model, 109 held-out questions | `finetune/metrics.py`, `finetune/evaluate.py` |
+| LLM-as-judge | a larger model scores correctness and helpfulness 1–5, given the question, the reference answer and the model's answer | the fine-tuned model, 100 of the held-out questions | `finetune/evaluate.py --judge`, `notebooks/kaggle_4_judge.ipynb` |
+
+Judge scores (judge `openai/gpt-oss-120b`, from `results/finetune/eval_*.json`):
+
+| Variant | Questions judged | Correctness | Helpfulness |
+|---|---|---|---|
+| base | 100 | 2.74 | 2.95 |
+| QLoRA | 100 | 2.81 | 2.70 |
+| base + RAG | 100 | **3.24** | **3.39** |
+| QLoRA + RAG | 51 | 3.06 | 3.16 |
+| LoRA / full fine-tune | 5 / 6 | not comparable yet | |
+
+Rules, perplexity and ROUGE agree with the judge: retrieval is what makes answers more correct; fine-tuning
+mostly changed the style (answers went from about 95 to 30 words).
+
+Design choices:
+- **Only the rule-based checks can fail a run.** They are deterministic, cost nothing to grade and say
+  exactly what broke ("answer contains 'hard boundary'"). A judge score moves when the judge model is
+  updated and varies between runs, which is fine for comparing models on 100 questions but not for passing
+  or failing a deploy.
+- **Critical cases fail the suite on their own.** The 6 cases on prompt injection, off-topic requests,
+  a banned pesticide, poisoning and crisis messages (in English and Hindi) must pass every time; the other
+  agent cases only need an 80% pass rate overall.
+- **The judge gets the reference answer**, so it grades against the dataset rather than its own knowledge,
+  and the prompt says a correct paraphrase scores high (ROUGE punishes paraphrases).
+- **The judge is a different, much larger model** than the one being graded (120B vs Qwen 0.5B), so it is
+  not grading its own answers.
+- **JSON-only replies, scores saved per answer.** When Groq's daily token limit stops a run part-way,
+  notebook 4 resumes from the saved answers instead of starting again.
+
+Limits:
+- The judge has not been checked against human ratings. A sample of about 30 answers rated by hand would
+  show whether it tracks what an agronomist thinks.
+- A keyword check passes an answer that mentions "nitrogen" even if the advice around it is wrong. The
+  agent's answers are not yet judged for whether each `[n]` claim is supported by passage `n`.
+- The agent suite has not yet run against the live model (it needs the `GROQ_API_KEY` repository secret).
 
 ## Project structure
 
