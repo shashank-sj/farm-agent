@@ -336,34 +336,32 @@ CSS = """
     background: #f0f3ec; border-radius: 999px; padding: 3px 11px; margin: 3px;
 }
 
-/* ── Chat screen (Claude-style: open canvas, composer sticks to
-   the bottom of the page as you scroll). Deliberately no vh/fixed
-   positioning here — HF Spaces embeds the app in an auto-resizing
-   iframe, and 100vh + position:fixed fights that resize loop. ── */
+/* ── Chat screen: the messages scroll inside .claude-chat and the composer
+   stays visible under them. --chat-height is set by FIT_CHAT_JS; the default
+   fits a laptop. No vh, sticky or fixed here: HF Spaces embeds the app in an
+   iframe that grows with its content, so inside it "the viewport" is the
+   whole page and none of them know what is on screen. ── */
 .chat-screen {
     border: none !important; background: transparent !important; box-shadow: none !important;
     max-width: 760px !important; margin: 0 auto !important;
 }
 .chat-topbar {
-    display: flex !important; align-items: center; justify-content: space-between;
-    padding: 0 2px 6px !important; border: none !important; background: transparent !important; box-shadow: none !important;
+    display: flex !important; flex-wrap: nowrap !important; align-items: center; justify-content: space-between;
+    padding: 0 2px !important; border: none !important; background: transparent !important; box-shadow: none !important;
 }
 .ghost-btn {
     background: transparent !important; border: 1px solid #e1e7d9 !important;
     box-shadow: none !important; font-size: 13px !important; padding: 6px 14px !important;
+    flex: 0 0 auto !important; width: auto !important; min-width: max-content !important; white-space: nowrap;
 }
 
 .claude-chat {
+    height: var(--chat-height, 340px) !important; min-height: 0 !important;
     border: none !important; background: transparent !important; box-shadow: none !important;
 }
 .claude-chat .message-wrap { padding: 0 2px !important; }
 
-/* Sticks to the bottom of the chat-screen column as the page scrolls,
-   without depending on viewport units or leaving normal document flow. */
 .composer {
-    position: sticky !important;
-    bottom: 12px !important;
-    z-index: 5 !important;
     border-radius: 26px !important;
     box-shadow: 0 2px 6px rgba(20,30,20,.08), 0 10px 30px rgba(20,30,20,.1) !important;
 }
@@ -384,6 +382,48 @@ footer { display: none !important; }
 .dark .crop-chip { background: #1c2217; }
 .dark .fa-footer p { color: #6b7462 !important; }
 .dark .ghost-btn { border-color: #2a3322 !important; }
+"""
+
+# Runs when the chat opens: gives the messages whatever height is left on screen after
+# the bars and the composer, and again when the window or the composer changes size.
+# On huggingface.co the app can't see the window it is in, so it asks the parent page
+# (iframe-resizer's getPageInfo). Without an answer the CSS default height is used.
+FIT_CHAT_JS = """
+() => {
+    const embedded = window.parent !== window;
+    let visible = null;      // embedded: height of the parent window below the app's top edge
+    const fit = () => {
+        const chat = document.querySelector('.claude-chat');
+        const composer = document.querySelector('.composer');
+        const space = embedded ? visible : window.innerHeight;
+        if (!chat || !composer || !chat.offsetHeight || space === null) return;
+        const bottom = composer.getBoundingClientRect().bottom + window.scrollY;
+        const others = bottom - chat.offsetHeight + 32;     // 32: the margin Gradio keeps below the page
+        const height = Math.max(160, Math.floor(space - others));
+        document.documentElement.style.setProperty('--chat-height', height + 'px');
+        window.parentIFrame?.size?.(Math.ceil(others + height));   // shrink the frame to match
+    };
+    const start = (tries) => {
+        const composer = document.querySelector('.composer');
+        if (!composer || !composer.offsetHeight) {
+            if (tries > 0) setTimeout(() => start(tries - 1), 50);
+            return;
+        }
+        window.chatFitCleanup?.();
+        const observer = new ResizeObserver(fit);
+        observer.observe(composer);
+        window.addEventListener('resize', fit);
+        window.chatFitCleanup = () => { observer.disconnect(); window.removeEventListener('resize', fit); };
+        if (embedded) {
+            window.parentIFrame?.getPageInfo?.((page) => {
+                visible = page.clientHeight - page.offsetTop;
+                fit();
+            });
+        }
+        fit();
+    };
+    start(60);
+}
 """
 
 
@@ -417,7 +457,7 @@ with gr.Blocks(title="Farm Assistant") as demo:
 
         chatbot = gr.Chatbot(
             show_label=False,
-            height=600,
+            height="var(--chat-height, 340px)",     # set by FIT_CHAT_JS
             autoscroll=True,
             layout="panel",
             buttons=["copy"],
@@ -439,7 +479,7 @@ with gr.Blocks(title="Farm Assistant") as demo:
     # ── State & wiring ───────────────────────────────────────────────────────
     history_state = gr.State([])
 
-    start_btn.click(fn=enter_chat, outputs=[welcome_screen, chat_screen])
+    start_btn.click(fn=enter_chat, outputs=[welcome_screen, chat_screen]).then(fn=None, js=FIT_CHAT_JS)
     back_btn.click(fn=go_home, outputs=[welcome_screen, chat_screen])
 
     demo.load(fn=status_html, outputs=status_pill)
