@@ -64,7 +64,7 @@ class FarmWebSearchTool:
             url = (r.get("url") or r.get("href") or "").strip()
             body = (r.get("content") or r.get("body") or "").strip()[: self.snippet_chars]
             lines.append(f"\n[{n}] {title} ({url})\n  {body}")
-            sources.append(Source(n, title or (urlparse(url).hostname or url), url))
+            sources.append(Source(n, title or (urlparse(url).hostname or url), url, text=f"{title}\n{body}"))
         return "\n".join(lines), sources
 
     def _tavily(self, query: str) -> list[dict]:

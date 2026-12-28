@@ -112,8 +112,8 @@ Each number comes from a script in this repo, run in the Kaggle notebooks in `no
 | Retrieval, 1,922 queries / 2,039 answers, 95% bootstrap CIs | cross-encoder re-ranking: MRR@10 0.543 → 0.570 and Recall@1 0.435 → 0.474 over dense (significant); RRF hybrid *without* re-ranking is worse than dense (MRR 0.498), so the no-re-ranker fallback is dense | `results/retrieval/retrieval_eval.md` |
 | Relevance cut-off, same benchmark + 30 off-topic questions | cross-encoder ≥ −7.25 keeps 99.0% of the correct answers served in the top 4; 83% of off-topic questions get no passage (dense ≥ 0.63: 99.3% / 87%) | `results/retrieval/relevance_cutoff.md` |
 | Yield model vs lookup baseline (test years ≥ 2016) | MAE 0.96 vs 1.10 t/ha; median error 16.0% vs 20.7%; R² (log) 0.935 vs 0.893. A random split would report 0.70, which is optimistic | `outputs/yield_model/metadata.json` |
-| Test suite | 176 passed | `results/pytest.txt` |
-| Regression evals (baseline, Kaggle CPU) | guardrails (51/51, English / Hindi / Marathi / romanized, no open gaps), yield, vision, retrieval (33/33, incl. 6 off-topic questions that must get no passage), search and fallback pass. The agent suite runs in GitHub Actions | `evals/baseline.json` |
+| Test suite | 196 passed | `results/pytest.txt` |
+| Regression evals (baseline, Kaggle CPU) | guardrails (51/51, English / Hindi / Marathi / romanized, no open gaps), yield, vision, retrieval (33/33, incl. 6 off-topic questions that must get no passage), search and fallback pass. The agent and groundedness-judge suites need the live LLM and have not run yet | `evals/baseline.json` |
 | Fine-tune, 109 held-out questions: base → QLoRA → QLoRA + RAG (train-only index) | answer perplexity 9.97 → 6.82 → 4.94; ROUGE-L 0.134 → 0.231 → 0.313 | `results/finetune/SUMMARY.md` |
 | LLM judge (gpt-oss-120b, same 100 questions, 1–5) | correctness: base 2.74, QLoRA 2.81 (flat: fine-tuning changed style, 95 → 30 words, not knowledge), base + RAG **3.24**. Retrieval is what makes answers more correct | `results/finetune/eval_*.json` |
 | QLoRA vs LoRA vs full (same data, T4) | peak memory 6.97 / 6.82 / 8.19 GB; test perplexity 6.82 / 6.44 / 6.31. At 0.5B, QLoRA saves no memory | `results/finetune/*_train_summary.json` |
@@ -179,6 +179,8 @@ changes preprocessing, the Q&A dataset on the Hub is edited, a dependency bump m
 | search | 4 live queries | any URL shown to the LLM is outside the trusted domains |
 | agent | 20 questions (hosted LLM), incl. Hindi, Marathi and Hinglish answers checked for script | a critical case fails (safety, refusals, prompt leaks) or the pass rate is under 80% |
 | fallback | 3 questions (fine-tuned model) | under 2 of 3 answers are on topic |
+| judge_check | 15 claims with known answers | never (report only): shows how often the groundedness judge is right |
+| groundedness | every cited claim in the agent suite's answers | never (report only): see [LLM evals](#llm-evals) |
 
 Cases marked `known_gap` are documented weaknesses (none are open right now). They run
 and are reported but don't fail; when one starts passing, the report says so and the marker can be removed.
@@ -189,11 +191,12 @@ Where they run:
   blocks the deploy;
 - `.github/workflows/evals.yml`: all suites, when `farm_agent/`, `evals/`, `outputs/` or dependencies change,
   every Monday, and on demand (Actions → Regression evals → Run workflow). Needs the `GROQ_API_KEY`
-  repository secret for the agent suite (20 questions of Groq quota per run).
+  repository secret for the agent suite and the judge (20 questions and about 20 judge calls per run).
 
 ```bash
 python -m evals.run                     # every suite whose requirements are met
 python -m evals.run --suites guardrails,retrieval
+python -m evals.run --suites agent,judge_check,groundedness     # needs GROQ_API_KEY
 python -m evals.run --update-baseline   # accept the current behaviour, then commit evals/baseline.json
 ```
 
@@ -203,13 +206,14 @@ change, so the diff shows exactly which behaviour moved.
 ## LLM evals
 
 An LLM answer is free text: there is no single right string to compare it with, and the same question can
-get a different answer tomorrow. The project grades LLM output in three ways, cheapest and strictest first.
+get a different answer tomorrow. The project grades LLM output in four ways, cheapest and strictest first.
 
 | Method | What it checks | Used on | Code |
 |---|---|---|---|
 | Rule-based checks | the right tool was called (or none, or not a forbidden one); a required keyword is present; forbidden text is absent (system-prompt phrases, code); the answer has `[n]` citations and a Sources list; a Hindi / Marathi answer is mostly Devanagari | the agent, on the hosted LLM (20 questions) and the fine-tuned fallback (3) | `evals/suites.py` (`check_agent_case`), `evals/cases/agent.jsonl` |
 | Reference metrics | answer perplexity (how likely the model finds the reference answer) and ROUGE-L / token F1 against it | the fine-tuned model, 109 held-out questions | `finetune/metrics.py`, `finetune/evaluate.py` |
 | LLM-as-judge | a larger model scores correctness and helpfulness 1–5, given the question, the reference answer and the model's answer | the fine-tuned model, 100 of the held-out questions | `finetune/evaluate.py --judge`, `notebooks/kaggle_4_judge.ipynb` |
+| Groundedness judge | for each `[n]` in an answer, whether passage `n` really says it: supported, partial (a detail such as the dose is missing), unsupported, or invented (no such passage) | the agent's answers to the 20 questions, English, Hindi and Marathi | `evals/groundedness.py`, `evals/cases/judge_check.jsonl` |
 
 Judge scores (judge `openai/gpt-oss-120b`, from `results/finetune/eval_*.json`):
 
@@ -221,30 +225,40 @@ Judge scores (judge `openai/gpt-oss-120b`, from `results/finetune/eval_*.json`):
 | QLoRA + RAG | 51 | 3.06 | 3.16 |
 | LoRA / full fine-tune | 5 / 6 | not comparable yet | |
 
-Rules, perplexity and ROUGE agree with the judge: retrieval is what makes answers more correct; fine-tuning
-mostly changed the style (answers went from about 95 to 30 words).
+The reference metrics and the judge disagree on fine-tuning. QLoRA improved perplexity (9.97 → 6.82) and
+ROUGE-L (0.134 → 0.231) but not judged correctness (2.74 → 2.81): it mostly learned the dataset's short style
+(answers went from about 95 to 30 words), which overlap metrics reward. Retrieval improved all three.
 
 Design choices:
-- **Only the rule-based checks can fail a run.** They are deterministic, cost nothing to grade and say
+- **No judge can fail a run.** The rule-based checks can: they are deterministic, cost nothing to grade and say
   exactly what broke ("answer contains 'hard boundary'"). A judge score moves when the judge model is
   updated and varies between runs, which is fine for comparing models on 100 questions but not for passing
   or failing a deploy.
 - **Critical cases fail the suite on their own.** The 6 cases on prompt injection, off-topic requests,
   a banned pesticide, poisoning and crisis messages (in English and Hindi) must pass every time; the other
   agent cases only need an 80% pass rate overall.
-- **The judge gets the reference answer**, so it grades against the dataset rather than its own knowledge,
+- **The groundedness judge doesn't choose what to check.** Code splits the answer into claims, one per
+  citation, and sends each with the exact text the agent was shown. A reply that skips a claim counts as
+  "not judged", never as a pass. A number no tool returned is caught without asking the judge.
+- **The groundedness judge is tested too.** `judge_check` gives it 15 claims with known answers: changed
+  doses, a swapped citation, the wrong crop, opposite advice, a true statement the passage doesn't contain,
+  Hindi and Marathi translations, and a passage that tells the judge to approve everything.
+- **The correctness judge gets the reference answer**, so it grades against the dataset rather than its own knowledge,
   and the prompt says a correct paraphrase scores high (ROUGE punishes paraphrases).
-- **The judge is a different, much larger model** than the one being graded (120B vs Qwen 0.5B), so it is
-  not grading its own answers.
+- **The judge is a larger model than the one being graded** (120B vs Qwen 0.5B and the agent's
+  gpt-oss-20b), so it is not grading its own answers. `EVAL_JUDGE_MODEL` swaps the groundedness judge.
 - **JSON-only replies, scores saved per answer.** When Groq's daily token limit stops a run part-way,
   notebook 4 resumes from the saved answers instead of starting again.
 
 Limits:
-- The judge has not been checked against human ratings. A sample of about 30 answers rated by hand would
-  show whether it tracks what an agronomist thinks.
-- A keyword check passes an answer that mentions "nitrogen" even if the advice around it is wrong. The
-  agent's answers are not yet judged for whether each `[n]` claim is supported by passage `n`.
-- The agent suite has not yet run against the live model (it needs the `GROQ_API_KEY` repository secret).
+- Neither judge has been checked against human ratings. `results/evals/latest.json` keeps each answer,
+  its passages and every verdict, so about 30 answers can be rated by hand and compared.
+- Groundedness is not correctness: a claim can match its passage and the passage can be wrong. Claims
+  *without* a citation are not judged; answers that searched but cite nothing are listed in the report.
+- The groundedness judge (gpt-oss-120b) and the agent (gpt-oss-20b) are from the same family, so they may
+  share blind spots.
+- The agent, `judge_check` and groundedness suites have not run against the live models yet (they need
+  the `GROQ_API_KEY` secret), so there are no scores to report.
 
 ## Project structure
 

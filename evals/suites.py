@@ -21,6 +21,10 @@ evals/baseline.json and decides pass / fail.
   search      internet                       every URL shown to the LLM is on a trusted domain
   agent       GROQ_API_KEY + index           tool choice, guardrails, refusals, key facts
   fallback    LOCAL_LLM_MODEL                the fine-tuned model still answers on topic
+
+Graded by a larger LLM, reported but never failing a run (REPORT_ONLY in run.py):
+  judge_check   GROQ_API_KEY                 the groundedness judge gets claims with known answers right
+  groundedness  the agent suite, same run    each [n] claim in its answers is supported by passage n
 """
 
 import json
@@ -28,9 +32,12 @@ import os
 import re
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
+
+from evals.groundedness import DEFAULT_JUDGE_MODEL, INVENTED, VERDICTS, Claim, check_answer
+from farm_agent.tools.sources import Source, cited_numbers
 
 CASES_DIR = Path(__file__).parent / "cases"
 
@@ -297,6 +304,7 @@ def run_agent(ctx) -> SuiteResult:
     for case in load_cases("agent"):
         try:
             result = agent.run(case["message"])
+            ctx.agent_results[case["id"]] = result      # the groundedness suite judges these answers
             problems = check_agent_case(case, result.answer, result.tools_used, result.guardrail)
             detail = "; ".join(problems) or f"ok ({result.latency_s:.1f}s, tools {result.tools_used})"
             suite.cases.append(CaseResult(case["id"], not problems, detail, critical=case.get("critical", False)))
@@ -329,6 +337,83 @@ def run_fallback(ctx) -> SuiteResult:
     return suite
 
 
+# ── groundedness (LLM judge) ────────────────────────────────────────────────
+
+def _judge_client() -> tuple[object, str]:
+    key = os.getenv("GROQ_API_KEY", "")
+    if not key:
+        raise Skip("GROQ_API_KEY not set")
+    from groq import Groq
+
+    # The client waits out per-minute rate limits.
+    return Groq(api_key=key, max_retries=8), os.getenv("EVAL_JUDGE_MODEL") or DEFAULT_JUDGE_MODEL
+
+
+def _judge_all(suite: SuiteResult, items: list[tuple[str, str, list[Source]]]) -> dict[str, list[Claim]]:
+    """Judge (id, answer, sources) items. One the judge couldn't score is left out and
+    noted: a failed API call says nothing about the answer, good or bad."""
+    client, model = _judge_client()
+    suite.notes.append(f"judge: {model}")
+    judged, errors = {}, []
+    for item_id, answer, sources in items:
+        try:
+            judged[item_id] = check_answer(client, model, answer, sources)
+        except Exception as e:
+            errors.append(f"{item_id} ({type(e).__name__}: {str(e)[:100]})")
+    if errors and not judged:
+        raise RuntimeError(f"the judge scored nothing; first error: {errors[0]}")
+    if errors:
+        suite.notes.append(f"not judged: {'; '.join(errors)}")
+    return judged
+
+
+def run_judge_check(ctx) -> SuiteResult:
+    """Is the judge itself right? Claims whose answer is known: doses changed, citations
+    swapped, translations, an instruction hidden in a passage."""
+    suite = SuiteResult("judge_check")
+    cases = {c["id"]: c for c in load_cases("judge_check")}
+    judged = _judge_all(suite, [
+        (c["id"], c["answer"], [Source(int(n), "passage", text=text) for n, text in c["passages"].items()])
+        for c in cases.values()])
+    for case_id, claims in judged.items():
+        for i, (claim, supported) in enumerate(zip(claims, cases[case_id]["supported"], strict=True), 1):
+            suite.cases.append(CaseResult(
+                f"{case_id}-{i}", claim.grounded == supported,
+                f"expected {'supported' if supported else 'not supported'}, judge: {claim.describe()}"))
+    return suite
+
+
+def run_groundedness(ctx) -> SuiteResult:
+    """One case per agent answer that cites something; it passes if every cited claim is supported."""
+    from farm_agent.agent.graph import SOURCES_DIVIDER
+
+    if not ctx.agent_results:
+        raise Skip("needs answers from the agent suite in the same run (--suites agent,groundedness)")
+    suite = SuiteResult("groundedness")
+    results = {k: (r.answer.split(SOURCES_DIVIDER)[0], r.sources, r.tools_used) for k, r in ctx.agent_results.items()}
+    cited = [(k, answer, sources) for k, (answer, sources, _) in results.items() if cited_numbers(answer)]
+    uncited = [k for k, (answer, _, tools) in results.items()
+               if not cited_numbers(answer) and {"farm_rag", "farm_web_search"} & set(tools)]
+    if not cited:
+        raise Skip("none of the agent's answers cites a passage")
+    judged = _judge_all(suite, cited)
+    for case_id, claims in judged.items():
+        answer, sources, _ = results[case_id]
+        bad = [c.describe() for c in claims if not c.grounded]
+        suite.cases.append(CaseResult(
+            case_id, not bad, "; ".join(bad) or f"all {len(claims)} cited claims supported",
+            value={"answer": answer, "passages": {s.n: s.text for s in sources},      # all that's needed to
+                   "claims": [asdict(c) for c in claims]}))                           # re-check it by hand
+
+    verdicts = [c.verdict for claims in judged.values() for c in claims]
+    counts = ", ".join(f"{verdicts.count(v)} {v}" for v in (*VERDICTS, INVENTED))
+    share = f"{verdicts.count('supported') / len(verdicts):.0%}" if verdicts else "none"
+    suite.notes.append(f"{share} of {len(verdicts)} cited claims are supported ({counts})")
+    if uncited:
+        suite.notes.append(f"searched but cite nothing, so not judged: {', '.join(uncited)}")
+    return suite
+
+
 SUITES: dict[str, Callable] = {
     "guardrails": run_guardrails,
     "yield": run_yield,
@@ -337,4 +422,6 @@ SUITES: dict[str, Callable] = {
     "search": run_search,
     "agent": run_agent,
     "fallback": run_fallback,
+    "judge_check": run_judge_check,
+    "groundedness": run_groundedness,       # after "agent": it judges that suite's answers
 }

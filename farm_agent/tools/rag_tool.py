@@ -25,9 +25,9 @@ logger = logging.getLogger("farm-tools")
 DEFAULT_INDEX_PATH = "data/rag_index"
 
 # Relevance cut-offs, from scripts/calibrate_relevance.py (results/retrieval/relevance_cutoff.md):
-# the score that keeps 95% of correct answers on the 1,922-question benchmark. Each
-# depends on its model — re-run the calibration when changing one; a test checks these
-# match the recorded calibration.
+# the score that keeps 99% of the correct answers served in the top 4 on the 1,922-question
+# benchmark. Each depends on its model — re-run the calibration when changing one; a test
+# checks these match the recorded calibration.
 MIN_RERANK_SCORE = -7.25   # cross-encoder score (normal serving)
 MIN_DENSE_SCORE = 0.63    # cosine similarity (dense-only fallback, when the re-ranker can't load)
 
@@ -173,14 +173,15 @@ def format_hits(hits, start: int = 1) -> str:
 def source_for_chunk(n: int, chunk) -> Source:
     """How a knowledge-base passage is shown in the answer's Sources list."""
     meta = chunk.metadata or {}
+    text = chunk.text.strip()
     if meta.get("kind") == "qa":
-        first_line = chunk.text.strip().splitlines()[0] if chunk.text.strip() else ""
+        first_line = text.splitlines()[0] if text else ""
         question = first_line.removeprefix("Q:").strip()
         if len(question) > 90:
             question = question[:87].rstrip() + "…"
         if chunk.source == QA_DATASET_ID:
             return Source(n, "KisanVaani agriculture Q&A", f"https://huggingface.co/datasets/{QA_DATASET_ID}",
-                          f"“{question}”" if question else None)
-        return Source(n, f"Q&A ({chunk.source})", None, f"“{question}”" if question else None)
+                          f"“{question}”" if question else None, text)
+        return Source(n, f"Q&A ({chunk.source})", None, f"“{question}”" if question else None, text)
     page = meta.get("page")
-    return Source(n, chunk.source, None, f"p. {page}" if page else None)
+    return Source(n, chunk.source, None, f"p. {page}" if page else None, text)

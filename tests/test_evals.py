@@ -9,7 +9,8 @@ from evals.suites import (
 )
 
 
-@pytest.mark.parametrize("name", [n for n in SUITES if n != "vision"])   # vision images are generated
+# vision images are generated; groundedness judges the agent suite's answers
+@pytest.mark.parametrize("name", [n for n in SUITES if n not in ("vision", "groundedness")])
 def test_case_files_parse_with_unique_ids(name):
     ids = [c["id"] for c in load_cases(name)]
     assert ids and len(ids) == len(set(ids))

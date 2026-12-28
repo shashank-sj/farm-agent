@@ -13,6 +13,9 @@ A suite FAILS when:
 Cases marked "known_gap" are documented weaknesses: they are run and reported,
 but don't fail the suite. When one starts passing the report says so, so the
 marker can be removed and the case starts guarding the fix.
+The suites in REPORT_ONLY are graded by an LLM judge. They are shown in the report
+but never fail a run, not even by crashing: a judge's opinion can change without
+any change here, and this one hasn't been compared with human ratings yet.
 
 Outputs: <out>/latest.json (every case) and <out>/latest.md (the summary, also
 written to the GitHub Actions job summary when run in CI). Exit code 1 on any failure.
@@ -27,12 +30,14 @@ from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
 
+from evals.groundedness import DEFAULT_JUDGE_MODEL
 from evals.suites import SUITES, Skip, SuiteResult
 
 DEFAULT_BASELINE = Path(__file__).parent / "baseline.json"
 
 MIN_SCORE = {"retrieval": 0.6, "agent": 0.8, "fallback": 0.66}    # fallback: 2 of 3
 MAX_DROP = {"retrieval": 2}       # cases that may flip pass → fail before the suite fails
+REPORT_ONLY = {"judge_check", "groundedness"}
 
 TRACKED_PACKAGES = ["torch", "torchvision", "ultralytics", "sentence-transformers", "transformers",
                     "faiss-cpu", "scikit-learn", "langchain-core", "langgraph", "langchain-groq", "ddgs"]
@@ -42,6 +47,7 @@ class Context:
     def __init__(self, index: str, baseline: dict):
         self.index = index
         self.baseline = baseline
+        self.agent_results: dict = {}       # case id → AgentResult, filled by the agent suite
 
     def baseline_snapshot(self, suite: str):
         return self.baseline.get("suites", {}).get(suite, {}).get("snapshot")
@@ -55,6 +61,7 @@ def package_versions() -> dict:
         except metadata.PackageNotFoundError:
             pass
     versions["GROQ_MODEL"] = os.getenv("GROQ_MODEL", "") or "default"
+    versions["EVAL_JUDGE_MODEL"] = os.getenv("EVAL_JUDGE_MODEL", "") or DEFAULT_JUDGE_MODEL
     return versions
 
 
@@ -87,10 +94,16 @@ def judge(suite: SuiteResult, base: dict) -> tuple[bool, list[str], list[str]]:
     return not reasons, reasons, notes
 
 
+def failing_suites(report: dict) -> list[str]:
+    """The suites that make the run fail."""
+    return [name for name, s in report["suites"].items()
+            if s["status"] in ("fail", "error") and name not in REPORT_ONLY]
+
+
 def render_markdown(report: dict) -> str:
     lines = ["## Regression evals", "", "| suite | status | pass rate | cases |", "|---|---|---|---|"]
     for name, s in report["suites"].items():
-        icon = {"pass": "✅", "fail": "❌", "skip": "⏭️", "error": "💥"}[s["status"]]
+        icon = {"pass": "✅", "fail": "❌", "skip": "⏭️", "error": "💥", "report": "📊"}[s["status"]]
         rate = f"{s['score']:.0%}" if s.get("score") is not None else "–"
         lines.append(f"| {name} | {icon} {s['status']} | {rate} | {len(s.get('cases', []))} |")
     if report["version_changes"]:
@@ -152,7 +165,7 @@ def main(argv=None) -> int:
             results[name] = suite
             passed, reasons, notes = judge(suite, baseline.get("suites", {}).get(name, {}))
             entry = {
-                "status": "pass" if passed else "fail",
+                "status": "report" if name in REPORT_ONLY else "pass" if passed else "fail",
                 "score": round(suite.score, 4),
                 "reasons": reasons,
                 "notes": suite.notes + notes,
@@ -176,8 +189,9 @@ def main(argv=None) -> int:
             f.write(markdown)
     if os.getenv("GITHUB_ACTIONS"):
         for name, s in report["suites"].items():
+            level = "warning" if name in REPORT_ONLY else "error"
             for reason in s.get("reasons", []):
-                print(f"::error title=eval {name}::{reason}")
+                print(f"::{level} title=eval {name}::{reason}")
 
     if args.update_baseline and results:
         suites = baseline.setdefault("suites", {})
@@ -186,7 +200,7 @@ def main(argv=None) -> int:
                 "score": round(suite.score, 4),
                 "passed": {c.id: c.passed for c in suite.cases if not c.known_gap},
                 **({"snapshot": {c.id: c.value for c in suite.cases}}
-                   if any(c.value is not None for c in suite.cases) else {}),
+                   if name not in REPORT_ONLY and any(c.value is not None for c in suite.cases) else {}),
             }
         baseline["env"] = env
         baseline["updated"] = report["run_at"]
@@ -194,7 +208,7 @@ def main(argv=None) -> int:
         baseline_path.write_text(json.dumps(baseline, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"Baseline updated for: {', '.join(results)} → {baseline_path}")
 
-    return 1 if any(s["status"] in ("fail", "error") for s in report["suites"].values()) else 0
+    return 1 if failing_suites(report) else 0
 
 
 if __name__ == "__main__":

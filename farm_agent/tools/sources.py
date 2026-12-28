@@ -13,7 +13,7 @@ produced is simply left out.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 # [1]  [1, 3]  [1,3]  — the forms models use
@@ -26,6 +26,8 @@ class Source:
     title: str                    # document name, dataset, or page title
     url: Optional[str] = None
     detail: Optional[str] = None  # e.g. "p. 4", or the Q&A question
+    # The passage as the model saw it. Not displayed; the groundedness eval checks claims against it.
+    text: str = field(default="", compare=False, repr=False)
 
 
 def cited_numbers(text: str) -> list[int]:
