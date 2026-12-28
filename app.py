@@ -270,7 +270,11 @@ CSS = """
     background: transparent !important;
     box-shadow: none !important;
 }
-.topbar .brand { flex: 0 0 auto; }
+/* Gradio gives each block width: 100%, so the title filled the row and left the badge no space. */
+.topbar .brand, .topbar .status-pill {
+    flex: 0 0 auto !important; width: auto !important; min-width: max-content !important;
+}
+.topbar .status-pill { overflow: visible !important; }
 .topbar .brand p { font-size: 18px !important; font-weight: 700; margin: 0 !important; }
 
 .status-pill {
