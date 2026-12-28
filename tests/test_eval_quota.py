@@ -9,7 +9,10 @@ import pytest
 from evals import run as evals_run
 from evals import suites
 from evals.run import inconclusive
-from evals.suites import CaseResult, SuiteResult, ask_agent, provider_unavailable, retry_after_s
+from evals.suites import CaseResult, SuiteResult, ask_agent, describe_error, provider_unavailable, retry_after_s
+
+DAILY = ("Rate limit reached for model `openai/gpt-oss-20b` in organization `org_01abc` service tier `on_demand` on "
+         "requests per day (RPD): Limit 1000, Used 1000, Requested 1. Please try again in 1m26.4s.")
 
 
 def groq_error(status, message="refused"):
@@ -46,7 +49,7 @@ def test_a_per_minute_limit_is_waited_out():
 
 
 @pytest.mark.parametrize("error", [
-    groq_error(429, "tokens per day (TPD): try again in 14m2s"), groq_error(429, "no hint"),
+    groq_error(429, DAILY), groq_error(429, "try again in 14m2s"), groq_error(429, "no hint"),
     groq_error(500), TypeError("bug"),
 ])
 def test_other_errors_are_raised_without_waiting(error):
@@ -54,6 +57,13 @@ def test_other_errors_are_raised_without_waiting(error):
     with pytest.raises(type(error)):
         ask_agent(ScriptedAgent(error, "answer"), "q", sleep=waits.append)
     assert waits == []
+
+
+def test_the_public_report_keeps_the_limit_but_not_the_organization():
+    text = describe_error(groq_error(429, DAILY))
+    assert text.startswith("RateLimitError") and "requests per day (RPD): Limit 1000, Used 1000" in text
+    assert "org_" not in text
+    assert "01abc" not in describe_error(Exception("no access for org_01abc"))
 
 
 def test_waiting_gives_up_after_a_few_tries():

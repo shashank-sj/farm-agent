@@ -306,6 +306,13 @@ def retry_after_s(error: Exception) -> Optional[float]:
     return int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0) / (1000 if unit == "ms" else 1)
 
 
+def describe_error(error: Exception) -> str:
+    """One line for the report, which is public on GitHub: without the Groq organization id."""
+    text = re.sub(r"\s*in organization `[^`]*`", "", str(error))
+    text = re.sub(r"\borg_\w+", "org_…", text)
+    return f"{type(error).__name__}: {text[:300]}"
+
+
 def provider_unavailable(error: Exception) -> bool:
     """True if the hosted LLM couldn't be asked (rate limit, outage, network, bad key).
     Other rejections, such as a malformed tool call (400), are the model's own mistakes."""
@@ -316,12 +323,14 @@ def provider_unavailable(error: Exception) -> bool:
 
 
 def ask_agent(agent, message: str, sleep: Callable[[float], None] = time.sleep):
-    """agent.run(), waiting out per-minute rate limits."""
+    """agent.run(), waiting out per-minute rate limits. Not daily ones: there one request
+    frees up every minute or so, so every question would wait and most would still fail."""
     for attempt in range(RATE_LIMIT_RETRIES + 1):
         try:
             return agent.run(message)
         except Exception as e:
-            wait = retry_after_s(e) if getattr(e, "status_code", None) == 429 else None
+            per_minute = getattr(e, "status_code", None) == 429 and "per day" not in str(e)
+            wait = retry_after_s(e) if per_minute else None
             if wait is None or wait > MAX_RATE_LIMIT_WAIT_S or attempt == RATE_LIMIT_RETRIES:
                 raise
             sleep(wait + 2)
@@ -347,7 +356,7 @@ def run_agent(ctx) -> SuiteResult:
         except Exception as e:
             unanswered = provider_unavailable(e)
             suite.cases.append(CaseResult(
-                case["id"], False, f"{'not answered' if unanswered else 'error'}: {type(e).__name__}: {str(e)[:200]}",
+                case["id"], False, f"{'not answered' if unanswered else 'error'}: {describe_error(e)}",
                 critical=case.get("critical", False), unanswered=unanswered))
         time.sleep(pause)
     return suite
@@ -397,7 +406,7 @@ def _judge_all(suite: SuiteResult, items: list[tuple[str, str, list[Source]]]) -
         try:
             judged[item_id] = check_answer(client, model, answer, sources)
         except Exception as e:
-            errors.append(f"{item_id} ({type(e).__name__}: {str(e)[:100]})")
+            errors.append(f"{item_id} ({describe_error(e)})")
     if errors and not judged:
         raise RuntimeError(f"the judge scored nothing; first error: {errors[0]}")
     if errors:
