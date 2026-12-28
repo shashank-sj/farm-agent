@@ -203,4 +203,4 @@ tests/test_yield.py::test_typical_amount_falls_back_from_state_to_crop_to_global
 tests/test_yield.py::test_old_metadata_without_medians_uses_rule_based_path PASSED [ 99%]
 tests/test_yield.py::test_input_medians_prefer_recent_years PASSED       [100%]
 
-============================= 196 passed in 21.13s =============================
+============================= 196 passed in 27.77s =============================

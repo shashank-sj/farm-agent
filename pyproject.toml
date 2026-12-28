@@ -14,7 +14,9 @@ dependencies = [
     "langchain-groq>=1.0",
     "groq>=1.0",                    # imported directly: provider error types decide when to fall back
     "httpx>=0.27",                  # imported directly: network errors
-    "gradio>=6.0",                  # 6.x APIs: Chatbot(buttons=...), gr.skip()
+    # 6.x APIs: Chatbot(buttons=...), gr.skip(). The app uses neither extra, but the HF Space
+    # always installs gradio[oauth,mcp], and mcp caps pydantic: the lock must satisfy that too.
+    "gradio[mcp,oauth]>=6.0",
     "pydantic>=2.7",
     "python-dotenv>=1.0",
     # Retrieval (local embeddings + re-ranker, no API key)

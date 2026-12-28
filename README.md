@@ -286,8 +286,12 @@ farm-agent/
 
 Push to `main` → GitHub Actions runs tests + lint → rebuilds the RAG index → runs the offline regression
 evals → uploads to the HF Space. Set `HF_TOKEN` (and `GROQ_API_KEY` for the evals workflow) as GitHub
-repository secrets, and `GROQ_API_KEY` (plus optional `TAVILY_API_KEY`, `LOCAL_LLM_MODEL`) as HF Space secrets. To ship the yield model, commit it after training:
+repository secrets (without the key the live-LLM suites are skipped), and `GROQ_API_KEY` (plus optional `TAVILY_API_KEY`, `LOCAL_LLM_MODEL`) as HF Space secrets. To ship the yield model, commit it after training:
 `git add -f outputs/yield_model/`.
+
+The Space adds its own packages (`gradio[oauth,mcp]`, `spaces`, …) to `requirements.txt` in one `pip install`,
+so versions that work here can still conflict there. `scripts/check_space_install.sh` resolves the same
+command, and CI blocks the deploy if it fails.
 
 ## Environment variables
 

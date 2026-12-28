@@ -47,6 +47,8 @@ jobs:
           $EXPORT_REQUIREMENTS
           git diff --exit-code requirements.txt || {
             echo "::error::requirements.txt is out of date. Run: $EXPORT_REQUIREMENTS"; exit 1; }
+      - name: The HF Space can install requirements.txt
+        run: bash scripts/check_space_install.sh
       - run: uv sync --locked --only-group dev
       - run: uv run --no-sync ruff check .
 

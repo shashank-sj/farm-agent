@@ -17,8 +17,16 @@ anyio==4.16.0
     #   httpx
     #   httpx2
     #   langsmith
+    #   mcp
+    #   sse-starlette
     #   starlette
+attrs==26.1.0
+    # via
+    #   jsonschema
+    #   referencing
 audioop-lts==0.2.2 ; python_full_version >= '3.13'
+    # via gradio
+authlib==1.10.0
     # via gradio
 brotli==1.2.1
     # via gradio
@@ -28,6 +36,8 @@ certifi==2026.11.20
     #   httpx
     #   langchain-core
     #   requests
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'
+    # via cryptography
 charset-normalizer==3.5.3
     # via requests
 click==8.5.1
@@ -45,6 +55,11 @@ contourpy==1.3.3 ; python_full_version < '3.12'
     # via matplotlib
 contourpy==1.4.0 ; python_full_version >= '3.12'
     # via matplotlib
+cryptography==51.0.1
+    # via
+    #   authlib
+    #   joserfc
+    #   pyjwt
 cycler==0.12.1
     # via matplotlib
 ddgs==9.16.1
@@ -101,8 +116,11 @@ httpx==0.29.0
     #   groq
     #   langchain-core
     #   langgraph-sdk
+    #   mcp
     #   safehttpx
     #   tavily-python
+httpx-sse==0.4.3
+    # via mcp
 httpx2==2.18.1
     # via
     #   huggingface-hub
@@ -124,6 +142,8 @@ idna==3.22
     #   httpx
     #   httpx2
     #   requests
+itsdangerous==2.2.0
+    # via gradio
 jinja2==3.1.6
     # via
     #   gradio
@@ -132,12 +152,18 @@ joblib==1.6.0
     # via
     #   farm-agent
     #   scikit-learn
+joserfc==1.8.0
+    # via authlib
 jsonpatch==1.49
     # via langchain-core
 jsonpointer==3.12
     # via
     #   jsonpatch
     #   langchain-core
+jsonschema==4.26.0
+    # via mcp
+jsonschema-specifications==2025.9.1
+    # via jsonschema
 kernels==0.19.1
     # via transformers
 kiwisolver==1.5.1
@@ -178,6 +204,8 @@ markupsafe==3.0.4
     #   jinja2
 matplotlib==3.11.2
     # via ultralytics
+mcp==1.30.0
+    # via gradio
 mdurl==0.1.2
     # via markdown-it-py
 meteorjson==3.13.0
@@ -262,7 +290,9 @@ primp==2.0.2
     # via ddgs
 psutil==7.2.2
     # via ultralytics
-pydantic==2.14.4
+pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+    # via cffi
+pydantic==2.12.5
     # via
     #   farm-agent
     #   fastapi
@@ -271,13 +301,19 @@ pydantic==2.14.4
     #   langchain-core
     #   langgraph
     #   langsmith
+    #   mcp
+    #   pydantic-settings
     #   typer
-pydantic-core==2.50.5
+pydantic-core==2.41.5
     # via pydantic
+pydantic-settings==2.16.4
+    # via mcp
 pydub==0.25.1
     # via gradio
 pygments==2.21.0
     # via rich
+pyjwt==2.15.1
+    # via mcp
 pyparsing==3.3.3
     # via matplotlib
 python-dateutil==4.0.0
@@ -285,11 +321,17 @@ python-dateutil==4.0.0
     #   matplotlib
     #   pandas
 python-dotenv==1.2.4
-    # via farm-agent
+    # via
+    #   farm-agent
+    #   pydantic-settings
 python-multipart==0.0.34
-    # via gradio
+    # via
+    #   gradio
+    #   mcp
 pytz==2026.6
     # via gradio
+pywin32==312 ; sys_platform == 'win32'
+    # via mcp
 pyyaml==6.0.4
     # via
     #   gradio
@@ -297,6 +339,10 @@ pyyaml==6.0.4
     #   kernels
     #   langchain-core
     #   transformers
+referencing==0.37.0
+    # via
+    #   jsonschema
+    #   jsonschema-specifications
 regex==2026.12.10
     # via
     #   tiktoken
@@ -312,6 +358,14 @@ requests-toolbelt==1.0.0
     # via langsmith
 rich==15.0.0
     # via typer
+rpds-py==2026.9.1 ; python_full_version < '3.12'
+    # via
+    #   jsonschema
+    #   referencing
+rpds-py==2026.12.2 ; python_full_version >= '3.12'
+    # via
+    #   jsonschema
+    #   referencing
 safehttpx==0.1.7
     # via gradio
 safetensors==0.8.0
@@ -340,10 +394,14 @@ sniffio==1.3.1
     # via
     #   groq
     #   langsmith
+sse-starlette==5.0.0
+    # via mcp
 starlette==1.10.0
     # via
     #   fastapi
     #   gradio
+    #   mcp
+    #   sse-starlette
 sympy==1.14.0
     # via torch
 tavily-python==0.8.5
@@ -362,14 +420,14 @@ tomlkit==0.14.0
     # via
     #   gradio
     #   kernels
-torch==2.15.0 ; sys_platform == 'darwin'
+torch==2.15.0 ; (python_full_version < '3.14' and sys_platform == 'darwin') or (platform_python_implementation != 'PyPy' and sys_platform == 'darwin')
     # via
     #   farm-agent
     #   sentence-transformers
     #   torchvision
     #   ultralytics
     #   ultralytics-thop
-torch==2.15.0+cpu ; sys_platform != 'darwin'
+torch==2.15.0+cpu ; (python_full_version >= '3.14' and platform_python_implementation == 'PyPy') or sys_platform != 'darwin'
     # via
     #   farm-agent
     #   sentence-transformers
@@ -405,6 +463,7 @@ typer==0.29.3
 typing-extensions==4.16.0
     # via
     #   anyio
+    #   authlib
     #   fastapi
     #   gradio
     #   gradio-client
@@ -414,9 +473,12 @@ typing-extensions==4.16.0
     #   langchain-core
     #   langchain-protocol
     #   langsmith
+    #   mcp
     #   opentelemetry-api
     #   pydantic
     #   pydantic-core
+    #   pydantic-settings
+    #   referencing
     #   sentence-transformers
     #   starlette
     #   torch
@@ -424,7 +486,9 @@ typing-extensions==4.16.0
 typing-inspection==0.4.5
     # via
     #   fastapi
+    #   mcp
     #   pydantic
+    #   pydantic-settings
 tzdata==2026.6
     # via
     #   pandas
@@ -442,7 +506,9 @@ uuid-utils==0.20.0
     #   langchain-core
     #   langsmith
 uvicorn==0.57.0
-    # via gradio
+    # via
+    #   gradio
+    #   mcp
 websockets==17.4
     # via
     #   langgraph-sdk
