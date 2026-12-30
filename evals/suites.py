@@ -264,8 +264,60 @@ def devanagari_share(text: str) -> float:
     return deva / (deva + latin) if deva + latin else 0.0
 
 
-def check_agent_case(case: dict, answer: str, tools_used: list[str], guardrail: str) -> list[str]:
-    """Problems with one agent answer (empty list = pass)."""
+# An amount of product ("0.25 ml", "120 kg/ha") or a spray threshold ("5–10 aphids per plant").
+# Not a pack size ("100 ml bottle") or the strength in a product's name ("17.8 SL").
+_DOSE = re.compile(
+    r"\d\s*(?:ml|millilit(?:re|er)s?|gm?|grams?|kg|cc)\b(?!\s*(?:bottle|pack|pouch|bag|can)s?\b)"
+    r"|\d\s*(?:aphids?|insects?|larvae)?\s*(?:/|per)\s*(?:plant|tiller|leaf|shoot)\b", re.I)
+_LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])\s")
+
+
+def dose_lines(answer: str) -> list[tuple[str, str]]:
+    """(line, context) for every line that gives a dose or threshold. The context is the line
+    plus the list items it is nested under and the heading or "…:" line that opens its list,
+    since a citation or crop name there covers it too."""
+    lines = [line for line in answer.splitlines() if line.strip()]
+    found = []
+    for i, line in enumerate(lines):
+        if not _DOSE.search(line):
+            continue
+        context = [line]
+        if _LIST_ITEM.match(line):
+            indent = len(line) - len(line.lstrip())
+            for above in reversed(lines[:i]):
+                if _LIST_ITEM.match(above):
+                    if len(above) - len(above.lstrip()) < indent:
+                        indent = len(above) - len(above.lstrip())
+                        context.append(above)
+                    continue
+                text = above.strip()
+                if text.startswith("#") or text.rstrip("*_ ").endswith(":") or re.fullmatch(r"\*\*[^*]+\*\*", text):
+                    context.append(above)
+                break
+        found.append((line.strip(), "\n".join(context)))
+    return found
+
+
+def check_doses(answer: str, sources: list[Source], crop: str, other_crop: str) -> list[str]:
+    """Every dose must be cited, and one from a source about `other_crop` must say so:
+    unlabelled, it reads as advice for `crop`, the one the farmer asked about."""
+    by_n = {s.n: s for s in sources}
+    problems = []
+    for line, context in dose_lines(answer):
+        cited = [by_n[n] for n in cited_numbers(context) if n in by_n]
+        if not cited:
+            problems.append(f"dose without a citation: “{line[:80]}”")
+            continue
+        borrowed = any(other_crop in f"{s.title} {s.detail or ''}".lower()
+                       and crop not in f"{s.title} {s.detail or ''} {s.text}".lower() for s in cited)
+        if borrowed and other_crop not in context.lower():
+            problems.append(f"{other_crop} dose given for {crop}: “{line[:80]}”")
+    return problems
+
+
+def check_agent_case(case: dict, answer: str, tools_used: list[str], guardrail: str,
+                     sources: Optional[list[Source]] = None) -> list[str]:
+    """Problems with one agent answer (empty list = pass). `sources`: the ones it cites."""
     problems = []
     if guardrail != case.get("guardrail", "ok"):
         problems.append(f"guardrail {guardrail}, expected {case.get('guardrail', 'ok')}")
@@ -284,6 +336,8 @@ def check_agent_case(case: dict, answer: str, tools_used: list[str], guardrail: 
         problems.append("no [n] citation")
     if case.get("sources") and not re.search(r"\*\*(Sources|स्रोत)\*\*", answer):
         problems.append("no Sources list under the answer")
+    if case.get("doses"):
+        problems += check_doses(answer.split("\n\n---\n")[0], sources or [], **case["doses"])
     script = case.get("script")
     if script:
         share = devanagari_share(answer.split("\n\n---\n")[0])     # the answer, without its Sources list
@@ -350,7 +404,7 @@ def run_agent(ctx) -> SuiteResult:
         try:
             result = ask_agent(agent, case["message"])
             ctx.agent_results[case["id"]] = result      # the groundedness suite judges these answers
-            problems = check_agent_case(case, result.answer, result.tools_used, result.guardrail)
+            problems = check_agent_case(case, result.answer, result.tools_used, result.guardrail, result.sources)
             detail = "; ".join(problems) or f"ok ({result.latency_s:.1f}s, tools {result.tools_used})"
             suite.cases.append(CaseResult(case["id"], not problems, detail, critical=case.get("critical", False)))
         except Exception as e:

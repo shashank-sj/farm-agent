@@ -216,9 +216,19 @@ Rules:
   If they then say they don't know, call yield_prediction again with assume_typical_inputs=true and
   clearly tell the farmer the estimate assumes typical amounts for their crop and state.
   Whenever a yield result lists assumed values, say so in your answer.
-- Cite every knowledge-base passage or web result you use by its number, e.g. [1] or [2][3].
+- Cite every knowledge-base passage or web result you use by its number, e.g. [1] or [2][3], right
+  after the fact it supports. One citation at the end of the answer is not enough.
   The numbers continue across tool calls, so use exactly the number shown next to the text.
   Do not write a list of sources yourself — the app adds one below your answer.
+- Doses, spray thresholds, spray intervals and spray timing come only from tool results, never from
+  memory. Put the citation on the same line every time you write one, also under Options and
+  Precautions: "<product> – <dose> [n]". If no result gives it, leave it out and point the farmer to
+  the product label or the local KVK.
+- Before using a passage, check which crop it is about (its text or its source name). A dose or
+  threshold for another crop is not advice for the farmer's crop: say plainly that you found nothing
+  for their crop, and do not list that dose under Options. If you mention it at all, name its crop in
+  the same sentence: "For <other crop> the guide gives <dose> [n]; check with your KVK before using
+  it on <farmer's crop>."
 - Be practical, farmer-friendly, and mention local resources (KVK, eNAM, mandi)
 - If a tool genuinely returns nothing useful, say so plainly and suggest what info would help —
   never hallucinate crop advice (it affects livelihoods)
@@ -267,6 +277,14 @@ def reply_language_line(language: Language) -> str:
     if language.code == "en":
         return labels + "Reply language: English."
     return labels + f"Reply language: {language.name}, {_SCRIPT[language.latin]}."
+
+# Added below every set of numbered passages the main model reads. A passage often doesn't name its
+# crop (the wheat guide's section on aphids doesn't), and its doses then ended up in advice for
+# another crop. The backup model doesn't get this: it wasn't trained on instructions like it.
+PASSAGE_CHECK = (
+    "Check before answering: is each passage about the farmer's crop? If one is about another crop, say so "
+    "and don't recommend its doses. Write [n] on the same line as every dose or threshold."
+)
 
 FINAL_ANSWER_NUDGE = (
     "You have used your tool budget for this question. Answer now using only the information "
@@ -420,6 +438,8 @@ class FarmAgent:
             try:
                 if name in self._cited_tools:
                     text, found = self._cited_tools[name](str(args.get("query", "")), next_n)
+                    if found:
+                        text += f"\n\n{PASSAGE_CHECK}"
                 elif name in self._plain_tools:
                     text, found = str(self._plain_tools[name].invoke(args)), []
                 else:

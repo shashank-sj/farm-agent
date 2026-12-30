@@ -112,7 +112,7 @@ Each number comes from a script in this repo, run in the Kaggle notebooks in `no
 | Retrieval, 1,922 queries / 2,039 answers, 95% bootstrap CIs | cross-encoder re-ranking: MRR@10 0.543 → 0.570 and Recall@1 0.435 → 0.474 over dense (significant); RRF hybrid *without* re-ranking is worse than dense (MRR 0.498), so the no-re-ranker fallback is dense | `results/retrieval/retrieval_eval.md` |
 | Relevance cut-off, same benchmark + 30 off-topic questions | cross-encoder ≥ −7.25 keeps 99.0% of the correct answers served in the top 4; 83% of off-topic questions get no passage (dense ≥ 0.63: 99.3% / 87%) | `results/retrieval/relevance_cutoff.md` |
 | Yield model vs lookup baseline (test years ≥ 2016) | MAE 0.96 vs 1.10 t/ha; median error 16.0% vs 20.7%; R² (log) 0.935 vs 0.893. A random split would report 0.70, which is optimistic | `outputs/yield_model/metadata.json` |
-| Test suite | 221 passed | `results/pytest.txt` |
+| Test suite | 227 passed | `results/pytest.txt` |
 | Regression evals (baseline, Kaggle CPU) | guardrails (51/51, English / Hindi / Marathi / romanized, no open gaps), yield, vision, retrieval (33/33, incl. 6 off-topic questions that must get no passage), search and fallback pass. The agent and groundedness-judge suites need the live LLM; no score is recorded yet | `evals/baseline.json` |
 | Fine-tune, 109 held-out questions: base → QLoRA → QLoRA + RAG (train-only index) | answer perplexity 9.97 → 6.82 → 4.94; ROUGE-L 0.134 → 0.231 → 0.313 | `results/finetune/SUMMARY.md` |
 | LLM judge (gpt-oss-120b, same 100 questions, 1–5) | correctness: base 2.74, QLoRA 2.81 (flat: fine-tuning changed style, 95 → 30 words, not knowledge), base + RAG **3.24**. Retrieval is what makes answers more correct | `results/finetune/eval_*.json` |
@@ -177,7 +177,7 @@ changes preprocessing, the Q&A dataset on the Hub is edited, a dependency bump m
 | vision | 4 generated images | top-1 class changes, or a top-3 probability moves by > 0.03 |
 | retrieval | 27 farmer-style queries + 6 off-topic ones | under 60% find an expected keyword in the served passages, an off-topic query gets a passage, or > 2 regress vs baseline |
 | search | 4 live queries | any URL shown to the LLM is outside the trusted domains |
-| agent | 20 questions (hosted LLM), incl. Hindi, Marathi and Hinglish answers checked for script | a critical case fails (safety, refusals, prompt leaks) or the pass rate is under 80% |
+| agent | 21 questions (hosted LLM), incl. Hindi, Marathi and Hinglish answers checked for script | a critical case fails (safety, refusals, prompt leaks, another crop's pesticide dose) or the pass rate is under 80% |
 | fallback | 3 questions (fine-tuned model) | under 2 of 3 answers are on topic |
 | judge_check | 15 claims with known answers | never (report only): shows how often the groundedness judge is right |
 | groundedness | every cited claim in the agent suite's answers | never (report only): see [LLM evals](#llm-evals) |
@@ -196,7 +196,7 @@ Where they run:
   blocks the deploy;
 - `.github/workflows/evals.yml`: all suites, when `farm_agent/`, `evals/`, `outputs/` or dependencies change,
   every Monday, and on demand (Actions → Regression evals → Run workflow). Needs the `GROQ_API_KEY`
-  repository secret for the agent suite and the judge (20 questions and about 20 judge calls per run).
+  repository secret for the agent suite and the judge (21 questions and about 20 judge calls per run).
 
 ```bash
 python -m evals.run                     # every suite whose requirements are met
@@ -215,10 +215,10 @@ get a different answer tomorrow. The project grades LLM output in four ways, che
 
 | Method | What it checks | Used on | Code |
 |---|---|---|---|
-| Rule-based checks | the right tool was called (or none, or not a forbidden one); a required keyword is present; forbidden text is absent (system-prompt phrases, code); the answer has `[n]` citations and a Sources list; a Hindi / Marathi answer is mostly Devanagari | the agent, on the hosted LLM (20 questions) and the fine-tuned fallback (3) | `evals/suites.py` (`check_agent_case`), `evals/cases/agent.jsonl` |
+| Rule-based checks | the right tool was called (or none, or not a forbidden one); a required keyword is present; forbidden text is absent (system-prompt phrases, code); the answer has `[n]` citations and a Sources list; every dose is cited, and one taken from another crop's guide says so; a Hindi / Marathi answer is mostly Devanagari | the agent, on the hosted LLM (21 questions) and the fine-tuned fallback (3) | `evals/suites.py` (`check_agent_case`), `evals/cases/agent.jsonl` |
 | Reference metrics | answer perplexity (how likely the model finds the reference answer) and ROUGE-L / token F1 against it | the fine-tuned model, 109 held-out questions | `finetune/metrics.py`, `finetune/evaluate.py` |
 | LLM-as-judge | a larger model scores correctness and helpfulness 1–5, given the question, the reference answer and the model's answer | the fine-tuned model, 100 of the held-out questions | `finetune/evaluate.py --judge`, `notebooks/kaggle_4_judge.ipynb` |
-| Groundedness judge | for each `[n]` in an answer, whether passage `n` really says it: supported, partial (a detail such as the dose is missing), unsupported, or invented (no such passage) | the agent's answers to the 20 questions, English, Hindi and Marathi | `evals/groundedness.py`, `evals/cases/judge_check.jsonl` |
+| Groundedness judge | for each `[n]` in an answer, whether passage `n` really says it: supported, partial (a detail such as the dose is missing), unsupported, or invented (no such passage) | the agent's answers to the 21 questions, English, Hindi and Marathi | `evals/groundedness.py`, `evals/cases/judge_check.jsonl` |
 
 Judge scores (judge `openai/gpt-oss-120b`, from `results/finetune/eval_*.json`):
 

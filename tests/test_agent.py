@@ -2,7 +2,9 @@ import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
-from farm_agent.agent.graph import FALLBACK_STATUS, FINAL_ANSWER_NUDGE, FarmAgent, history_to_messages
+from farm_agent.agent.graph import (
+    FALLBACK_STATUS, FINAL_ANSWER_NUDGE, PASSAGE_CHECK, FarmAgent, history_to_messages,
+)
 from farm_agent.tools.sources import Source
 
 
@@ -136,6 +138,18 @@ def test_answer_without_citations_gets_no_sources_list(tmp_path):
     agent.rag_tool = FakeSearch("guide.txt")
     result = agent.run("aphids?")
     assert result.answer == "Spray neem oil." and result.sources == []
+
+
+def test_the_crop_check_is_added_to_passages_but_not_to_an_empty_result(tmp_path):
+    call = AIMessage(content="", tool_calls=[tool_call("farm_rag", query="mustard aphids")])
+    agent = make_agent(tmp_path, [call, AIMessage(content="ok")])
+    agent.rag_tool = FakeSearch("wheat_guide.txt")
+    agent.run("aphids in mustard?")
+    assert agent.llm.calls[1][-1].content.endswith(PASSAGE_CHECK)
+
+    agent = make_agent(tmp_path, [call, AIMessage(content="ok")])       # no index: nothing found
+    agent.run("aphids in mustard?")
+    assert PASSAGE_CHECK not in agent.llm.calls[1][-1].content
 
 
 def test_banned_pesticide_warning_comes_before_the_sources(tmp_path):

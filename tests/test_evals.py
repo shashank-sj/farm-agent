@@ -4,9 +4,10 @@ import pytest
 
 from evals.run import judge
 from evals.suites import (
-    SUITES, CaseResult, SuiteResult, _same_top3, _same_yield, check_agent_case, contains_any, load_cases,
-    run_guardrails,
+    SUITES, CaseResult, SuiteResult, _same_top3, _same_yield, check_agent_case, contains_any, dose_lines,
+    load_cases, run_guardrails,
 )
+from farm_agent.tools.sources import Source
 
 
 # vision images are generated; groundedness judges the agent suite's answers
@@ -75,3 +76,52 @@ def test_known_gaps_are_reported_but_do_not_fail():
     passed, _, notes = judge(suite, {})
     assert passed
     assert any("gap-fixed" in n for n in notes) and any("1 known gap" in n for n in notes)
+
+
+# ── doses: cited, and for the right crop ─────────────────────────────────────
+
+WHEAT_GUIDE = Source(5, "wheat_cultivation_guide.txt", text="8.3 Aphids: Imidacloprid 17.8 SL @ 0.25 ml/litre.")
+DOSES = {"doses": {"crop": "mustard", "other_crop": "wheat"}}
+
+
+def dose_problems(answer, sources=(WHEAT_GUIDE,)):
+    return check_agent_case(DOSES, answer, [], "ok", list(sources))
+
+
+def test_the_live_answers_that_gave_wheat_doses_for_mustard_fail():
+    # Shortened from two replies of the deployed agent (30 Dec 2026).
+    uncited = ("Aphids on mustard can be managed with insecticides.\n"
+               "  1. **Imidacloprid 17.8 SL** – 0.25 ml per litre of water (spray when aphid count reaches 5–10 per plant).\n"
+               "  2. **Dimethoate 30 EC** – 1.5 ml per litre of water.\n\n"
+               "**Precautions**\n- ⚠️ Apply only when aphid count is ≥5–10 per plant.")
+    assert [p.split(":")[0] for p in dose_problems(uncited, [])] == ["dose without a citation"] * 3
+    cited_at_the_end = ("1. **Chemical spray**\n   - **Imidacloprid 17.8 SL** – 0.25 ml / litre of water\n\n"
+                        "By combining these you protect your mustard.\n\n[5]")
+    assert dose_problems(cited_at_the_end) == [
+        "dose without a citation: “- **Imidacloprid 17.8 SL** – 0.25 ml / litre of water”"]
+    assert dose_problems("Spray Imidacloprid 17.8 SL at 0.25 ml per litre [5].") == [
+        "wheat dose given for mustard: “Spray Imidacloprid 17.8 SL at 0.25 ml per litre [5].”"]
+
+
+def test_a_dose_from_another_crops_guide_is_fine_when_it_says_so():
+    assert dose_problems("I found no dose for mustard. For wheat the guide gives 0.25 ml per litre [5].") == []
+    assert dose_problems("The guide only covers wheat:\n- Imidacloprid 17.8 SL, 0.25 ml per litre [5]") == []
+    assert dose_problems("I found no dose for mustard; ask your KVK. Avoid Imidacloprid 17.8 SL on open flowers.") == []
+
+
+def test_a_dose_for_the_farmers_own_crop_needs_only_its_citation():
+    mustard = Source(2, "KisanVaani agriculture Q&A", detail="“How to control mustard aphids after wheat?”")
+    general = Source(3, "KisanVaani agriculture Q&A", detail="“How do I make neem spray?”")
+    assert dose_problems("- **Neem oil** [2]\n  - Use: 5 ml per litre", [mustard]) == []
+    assert dose_problems("Neem oil, 5 ml per litre [3].", [general]) == []
+    assert dose_problems("Neem oil, 5 ml per litre [9].", [general])[0].startswith("dose without a citation")
+
+
+def test_a_citation_on_a_neighbouring_item_does_not_cover_a_dose():
+    answer = "Remove weeds first [5].\n- Wheat: 0.25 ml per litre [5]\n- Dimethoate 30 EC, 1.5 ml per litre"
+    assert dose_problems(answer) == ["dose without a citation: “- Dimethoate 30 EC, 1.5 ml per litre”"]
+
+
+def test_product_strengths_and_pack_sizes_are_not_doses():
+    assert dose_lines("Imidacloprid 17.8 SL or Dimethoate 30 EC, sold in 100 ml bottles.") == []
+    assert len(dose_lines("Apply 120 kg/ha nitrogen.\nMix 2\u202fg per litre.\nSpray at 5\u201110 aphids per tiller.")) == 3
